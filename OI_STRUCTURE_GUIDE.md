@@ -18,14 +18,20 @@ level gate, retracement) wahan video 1 follow kiya gaya hai.
 
 | Card | Kya hota hai |
 | --- | --- |
-| **Spot / ATM** | spot, ATM, day high, day low, prev close, PCR, expiry, source, session |
+| **Theme switch** | DARK / REGULAR / CLASSIC — choice localStorage me yaad rehti hai |
+| **Indices strip** | NIFTY 50 aur NIFTY BANK ka last + % change (screenshot ka top strip) |
+| **PCR strip** | PCR, support strike, resistance strike, ATM, expiry ek line me |
+| **Spot / ATM** | spot, ATM, day high, day low, prev close, source, session |
+| **Market structure (50 stocks)** | NSE ki 50-stock breadth: donut (rising/falling/flat), verdict, per-stock % change grid, `Bias held for 36m` |
 | **Key levels (OI based)** | chhat (call writer = resistance) aur farsh (put writer = support) ke levels |
+| **R/S bands** | R1/R2/R3 aur S1/S2/S3 chips + "x points to the ceiling · y to the floor" |
 | **Trade plan** | direction (CALL/PUT/NO TRADE), reason, entry level, SL, Gann targets, exit warnings |
 | **Checklist** | video ke 6 rules ✓ / ! ke saath |
-| **Three strike range** | per strike Call OI chg, Put OI chg, Difference, Verdict + Total row |
+| **Three strike range** | per strike Call OI chg, Put OI chg, Difference, **Call IV, Put IV, PCR**, Verdict + Total row |
 | **Change in OI — intraday** | har bucket = ek over; Difference, **Change in difference**, **Runs (confirmation ke saath)**, Rev signal |
-| **Strike ladder** | Net OI chg, Net OI, Call/Put volume, verdict heatmap |
+| **Strike ladder** | Net OI chg, Net OI, Call/Put volume, Net OI chg bar heatmap, **IV / PCR columns**, verdict |
 | **Chart levels** | 100-interval + Gann levels, prev day high/low, gap in points |
+| **How to use** | accordion — 6-step flow, settings, do's/don'ts |
 
 ### Controls
 - Index: NIFTY / BANKNIFTY / FINNIFTY / SENSEX
@@ -100,6 +106,41 @@ chhat aage"* ya *"Market level ke beech me hai — beech me trade nahi"*.
 | `GET /oi/structure?index=NIFTY&bucket=3&center=25800&date=2026-12-22&time=10:30` | tab ka pura JSON (trade_plan sameth) |
 | `GET /oi/history/NIFTY/2026-12-22` | us din ke saved samples |
 | `GET /oi/levels/NIFTY` | chart levels (100 + Gann) + spot — Pine indicator ke same formula |
+
+
+## 4b. Screenshot audit — jo dikha, jo bana, jo nahi ban sakta
+
+User ke screenshot (NIFTY — ITS 50 STOCKS AND ITS OPTION CHAIN + full OI table) ke har panel ka status:
+
+| Screenshot ka panel | Status | Kahan hai / kyun nahi |
+| --- | --- | --- |
+| Theme selector (REGULAR/dark) | ✅ bana | top-right 3 buttons |
+| Top indices strip (NIFTY 50 / NIFTY BANK + %) | ✅ bana | `oi-index-strip` (NSE `equity-stockIndices`) |
+| Refresh + last-updated clock | ✅ bana | status bar + auto refresh |
+| Spot card + day H/L + prev close | ✅ bana | Spot / ATM card |
+| 50-stock market breadth (rising/falling score + donut) | ✅ bana | Market structure card, ±0.25 % flat band |
+| "Held for 43h 42m" (bias kitni der se same) | ✅ bana | `market_structure.held_for` (bucket × minutes se) |
+| Ceiling / floor (chhat-farsh) with points | ✅ bana | Key levels + bands note |
+| R1–R3 / S1–S3 strike bands | ✅ bana | R/S band chips |
+| Option-chain table ke IV columns | ✅ bana | ladder + three-strike me `call_iv` / `put_iv` |
+| SP & PCR column (per strike) | ✅ bana | ladder + three-strike me `pcr` |
+| Reversal (REV) column | ⚠️ partial | Verdict (Support/Resistance/Neutral) + Rev signal hai; exact "REVERSAL" level column nahi |
+| GEX / Flip / F-S / SFB fresh writing | ❌ nahi | Greeks + writer positioning ka data free feed me nahi aata |
+| Total CE/PE OI + total volume footer | ✅ bana | three-strike ka Total row |
+| Practice date/time (back-test) | ✅ bana | Practice date + time + Back to live |
+| Stocks / Straddle / OI Pulse / Dashboard tabs | ❌ nahi | Alag pages ka kaam hai — bolo to OI Pulse (5-min spike list) bana du |
+| SENSEX breadth | ❌ nahi | NSE ke 50-stock feed me SENSEX nahi hota; SENSEX par `available: false` + reason dikhta hai |
+
+### Naye payload keys (image round me jude)
+
+```
+bands          { resistance:[{label,strike,oi}...], support:[...], ceiling_points, floor_points, note }
+breadth        { available, index, total, rising, falling, flat, bullish_pct, verdict, band, stocks[], as_of, source }
+index_strip    [ {name, last, change, percent} ]
+market_structure { bias, held_buckets, held_for }   # "held for 36m"
+ladder[].call_iv / put_iv / pcr
+three_strike.rows[].call_iv / put_iv / pcr
+```
 
 ## 5. Env vars (sab optional)
 

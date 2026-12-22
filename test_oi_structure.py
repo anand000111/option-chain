@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import dataparser as dp
 import oi_structure as oi
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -295,6 +296,80 @@ class TradePlanTest(unittest.TestCase):
     self.assertTrue(morning["warmup"])
 
 
+FAKE_BREADTH = {
+    "data": [
+        {"symbol": "NIFTY 50", "priority": 0, "pChange": 0.5, "lastPrice": 25_787.0},
+        {"symbol": "AAA", "priority": 1, "pChange": 2.5, "lastPrice": 100.0},
+        {"symbol": "BBB", "priority": 1, "pChange": 1.1, "lastPrice": 200.0},
+        {"symbol": "CCC", "priority": 1, "pChange": 0.1, "lastPrice": 300.0},
+        {"symbol": "DDD", "priority": 1, "pChange": -0.05, "lastPrice": 400.0},
+        {"symbol": "EEE", "priority": 1, "pChange": -1.4, "lastPrice": 500.0},
+    ]
+}
+
+
+class BreadthTest(unittest.TestCase):
+
+  def test_counts_and_verdict(self):
+    with patch.object(dp, "_nse_json", lambda path, params=None: FAKE_BREADTH):
+      oi.dp._payload_cache.clear()
+      breadth = oi.market_breadth("NIFTY")
+    self.assertTrue(breadth["available"])
+    self.assertEqual(breadth["total"], 5)          # index row chhod di
+    self.assertEqual(breadth["rising"], 2)         # > +0.25%
+    self.assertEqual(breadth["falling"], 1)        # < -0.25%
+    self.assertEqual(breadth["flat"], 2)           # ±0.25% ke andar
+    self.assertEqual(breadth["verdict"], "BULLISH")
+    self.assertEqual(breadth["stocks"][0]["symbol"], "AAA")
+
+  def test_sensex_unavailable(self):
+    self.assertFalse(oi.market_breadth("SENSEX")["available"])
+
+  def test_index_strip(self):
+    fake = {"data": [
+        {"index": "NIFTY 50", "last": 25_787.4, "variation": 128.4, "percentChange": 0.5},
+        {"index": "NIFTY BANK", "last": 63_571.35, "variation": -510.4, "percentChange": -0.8},
+        {"index": "NIFTY IT", "last": 1.0, "variation": 0.0, "percentChange": 0.0},
+    ]}
+    with patch.object(dp, "_nse_json", lambda path, params=None: fake):
+      oi.dp._payload_cache.clear()
+      strip = oi.index_strip()
+    self.assertEqual([row["name"] for row in strip], ["NIFTY 50", "NIFTY BANK"])
+    self.assertEqual(strip[1]["percent"], -0.8)
+
+
+class BandTest(unittest.TestCase):
+
+  def test_bands_and_ceiling_floor(self):
+    snapshot = _snapshot(25_787.0, BASE_ROWS)
+    strikes = sorted(snapshot["strikes"])
+    bands = oi._strike_bands(snapshot, strikes, 25_787.0)
+    self.assertEqual(bands["resistance"][0]["label"], "R1")
+    self.assertGreaterEqual(bands["resistance"][0]["strike"], 25_787.0)
+    self.assertLessEqual(bands["support"][0]["strike"], 25_787.0)
+    self.assertIn("ceiling", bands["note"])
+    # R1 = sabse zyada call OI wali strike spot ke upar (25,900 -> 40L)
+    self.assertEqual(bands["resistance"][0]["strike"], 25_900)
+
+
+class BiasHoldTest(unittest.TestCase):
+
+  def test_held_for_counts_same_bias(self):
+    rows = [
+        {"difference": -100},
+        {"difference": 500},
+        {"difference": 900},
+        {"difference": 1_200},
+    ]
+    hold = oi._bias_hold(rows, 3)
+    self.assertEqual(hold["held_buckets"], 3)
+    self.assertEqual(hold["bias"], "BULLISH")
+    self.assertEqual(hold["held_for"], "9m")
+
+  def test_empty(self):
+    self.assertIsNone(oi._bias_hold([], 3)["held_for"])
+
+
 class LevelsTest(unittest.TestCase):
 
   def test_hundred_levels_bracket_price(self):
@@ -334,6 +409,8 @@ class StructurePayloadTest(unittest.TestCase):
         "day_high": 25_850.0, "day_low": 25_700.0, "prev_close": 25_760.0, "open": 25_765.0,
     }).start()
     patch.object(oi, "SAMPLER_ENABLED", False).start()
+    patch.object(oi, "market_breadth", lambda index: {"available": False, "reason": "test"}).start()
+    patch.object(oi, "index_strip", lambda: []).start()
 
   def test_payload_keys(self):
     payload = oi.structure("NIFTY")

@@ -140,10 +140,10 @@ index 0000000..33dfea1
 +  Aage: sampler roz chalao (ya paid OI history lo), phir `--source history` se sach pata chalega.
 diff --git a/OI_STRUCTURE_GUIDE.md b/OI_STRUCTURE_GUIDE.md
 new file mode 100644
-index 0000000..b83623e
+index 0000000..a31f744
 --- /dev/null
 +++ b/OI_STRUCTURE_GUIDE.md
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,224 @@
 +# OI Structure tab + RSLEVEL Gann Levels indicator
 +
 +Do videos ke rules code me utar diye hain:
@@ -164,14 +164,20 @@ index 0000000..b83623e
 +
 +| Card | Kya hota hai |
 +| --- | --- |
-+| **Spot / ATM** | spot, ATM, day high, day low, prev close, PCR, expiry, source, session |
++| **Theme switch** | DARK / REGULAR / CLASSIC — choice localStorage me yaad rehti hai |
++| **Indices strip** | NIFTY 50 aur NIFTY BANK ka last + % change (screenshot ka top strip) |
++| **PCR strip** | PCR, support strike, resistance strike, ATM, expiry ek line me |
++| **Spot / ATM** | spot, ATM, day high, day low, prev close, source, session |
++| **Market structure (50 stocks)** | NSE ki 50-stock breadth: donut (rising/falling/flat), verdict, per-stock % change grid, `Bias held for 36m` |
 +| **Key levels (OI based)** | chhat (call writer = resistance) aur farsh (put writer = support) ke levels |
++| **R/S bands** | R1/R2/R3 aur S1/S2/S3 chips + "x points to the ceiling · y to the floor" |
 +| **Trade plan** | direction (CALL/PUT/NO TRADE), reason, entry level, SL, Gann targets, exit warnings |
 +| **Checklist** | video ke 6 rules ✓ / ! ke saath |
-+| **Three strike range** | per strike Call OI chg, Put OI chg, Difference, Verdict + Total row |
++| **Three strike range** | per strike Call OI chg, Put OI chg, Difference, **Call IV, Put IV, PCR**, Verdict + Total row |
 +| **Change in OI — intraday** | har bucket = ek over; Difference, **Change in difference**, **Runs (confirmation ke saath)**, Rev signal |
-+| **Strike ladder** | Net OI chg, Net OI, Call/Put volume, verdict heatmap |
++| **Strike ladder** | Net OI chg, Net OI, Call/Put volume, Net OI chg bar heatmap, **IV / PCR columns**, verdict |
 +| **Chart levels** | 100-interval + Gann levels, prev day high/low, gap in points |
++| **How to use** | accordion — 6-step flow, settings, do's/don'ts |
 +
 +### Controls
 +- Index: NIFTY / BANKNIFTY / FINNIFTY / SENSEX
@@ -246,6 +252,41 @@ index 0000000..b83623e
 +| `GET /oi/structure?index=NIFTY&bucket=3&center=25800&date=2026-12-22&time=10:30` | tab ka pura JSON (trade_plan sameth) |
 +| `GET /oi/history/NIFTY/2026-12-22` | us din ke saved samples |
 +| `GET /oi/levels/NIFTY` | chart levels (100 + Gann) + spot — Pine indicator ke same formula |
++
++
++## 4b. Screenshot audit — jo dikha, jo bana, jo nahi ban sakta
++
++User ke screenshot (NIFTY — ITS 50 STOCKS AND ITS OPTION CHAIN + full OI table) ke har panel ka status:
++
++| Screenshot ka panel | Status | Kahan hai / kyun nahi |
++| --- | --- | --- |
++| Theme selector (REGULAR/dark) | ✅ bana | top-right 3 buttons |
++| Top indices strip (NIFTY 50 / NIFTY BANK + %) | ✅ bana | `oi-index-strip` (NSE `equity-stockIndices`) |
++| Refresh + last-updated clock | ✅ bana | status bar + auto refresh |
++| Spot card + day H/L + prev close | ✅ bana | Spot / ATM card |
++| 50-stock market breadth (rising/falling score + donut) | ✅ bana | Market structure card, ±0.25 % flat band |
++| "Held for 43h 42m" (bias kitni der se same) | ✅ bana | `market_structure.held_for` (bucket × minutes se) |
++| Ceiling / floor (chhat-farsh) with points | ✅ bana | Key levels + bands note |
++| R1–R3 / S1–S3 strike bands | ✅ bana | R/S band chips |
++| Option-chain table ke IV columns | ✅ bana | ladder + three-strike me `call_iv` / `put_iv` |
++| SP & PCR column (per strike) | ✅ bana | ladder + three-strike me `pcr` |
++| Reversal (REV) column | ⚠️ partial | Verdict (Support/Resistance/Neutral) + Rev signal hai; exact "REVERSAL" level column nahi |
++| GEX / Flip / F-S / SFB fresh writing | ❌ nahi | Greeks + writer positioning ka data free feed me nahi aata |
++| Total CE/PE OI + total volume footer | ✅ bana | three-strike ka Total row |
++| Practice date/time (back-test) | ✅ bana | Practice date + time + Back to live |
++| Stocks / Straddle / OI Pulse / Dashboard tabs | ❌ nahi | Alag pages ka kaam hai — bolo to OI Pulse (5-min spike list) bana du |
++| SENSEX breadth | ❌ nahi | NSE ke 50-stock feed me SENSEX nahi hota; SENSEX par `available: false` + reason dikhta hai |
++
++### Naye payload keys (image round me jude)
++
++```
++bands          { resistance:[{label,strike,oi}...], support:[...], ceiling_points, floor_points, note }
++breadth        { available, index, total, rising, falling, flat, bullish_pct, verdict, band, stocks[], as_of, source }
++index_strip    [ {name, last, change, percent} ]
++market_structure { bias, held_buckets, held_for }   # "held for 36m"
++ladder[].call_iv / put_iv / pcr
++three_strike.rows[].call_iv / put_iv / pcr
++```
 +
 +## 5. Env vars (sab optional)
 +
@@ -1264,14 +1305,17 @@ index d4ae8f4..cdb7f98 100644
    host = os.environ.get('LOCA_HOST', '0.0.0.0')
 diff --git a/oi_panel.html b/oi_panel.html
 new file mode 100644
-index 0000000..e3076c7
+index 0000000..cdf7ae0
 --- /dev/null
 +++ b/oi_panel.html
-@@ -0,0 +1,883 @@
-+{# OI Structure tab — video 1 (1:05:05) + video 2 (41:38) ke rules ke hisaab se:
-+   chhat/farsh (call/put writer), difference = scorecard, change in difference =
-+   ek over (3 min) ka score, dot ball / 1 run x3 / 4 runs x2 / 6 runs x1,
-+   trade sirf 100-level par, retracement 15-50, SL 25, Gann trailing, sideways exit. #}
+@@ -0,0 +1,1283 @@
++{# OI Structure tab — screenshots (IndexOI + video 1/2) ke saare panels:
++   INDICES strip, PCR/Support/Resistance, R1-R3 & S1-S3 bands, spot card,
++   market structure (breadth + donut + score breakdown), key levels + ceiling/floor,
++   trade plan (video rules), checklist, three-strike verdict (IV/A + PCR),
++   change-in-OI intraday (dot ball / 1-4-6 + rev signal), strike ladder,
++   heatmap (change in OI), chart levels (Gann + 100), How to use.
++   Themes: DARK / REGULAR / CLASSIC (image jaise buttons). #}
 +<style>
 +    #app-tabs {
 +        display: flex;
@@ -1301,6 +1345,7 @@ index 0000000..e3076c7
 +        box-shadow: inset 0 3px 0 #6c5ce7;
 +    }
 +
++    /* ------------------------------- themes ------------------------------- */
 +    #oi-structure {
 +        --oi-bg: #0f1420;
 +        --oi-panel: #171d2b;
@@ -1312,6 +1357,45 @@ index 0000000..e3076c7
 +        --oi-green: #2ecc71;
 +        --oi-red: #e74c3c;
 +        --oi-amber: #f5a623;
++        --oi-call-bg: rgba(231, 76, 60, 0.13);
++        --oi-put-bg: rgba(46, 204, 113, 0.13);
++        --oi-pos: #7ce6a4;
++        --oi-neg: #ff9f95;
++    }
++
++    #oi-structure[data-theme="regular"] {
++        --oi-bg: #f1f4f9;
++        --oi-panel: #ffffff;
++        --oi-panel2: #eef2f8;
++        --oi-line: #ccd6e4;
++        --oi-text: #17202f;
++        --oi-muted: #5d6f8a;
++        --oi-green: #118c4f;
++        --oi-red: #c0392b;
++        --oi-amber: #b9770e;
++        --oi-call-bg: #fdeaea;
++        --oi-put-bg: #e8f7ee;
++        --oi-pos: #0f7a3d;
++        --oi-neg: #b03a2e;
++    }
++
++    #oi-structure[data-theme="classic"] {
++        --oi-bg: #f7f3e8;
++        --oi-panel: #fffdf7;
++        --oi-panel2: #f0e9d8;
++        --oi-line: #d8c9a3;
++        --oi-text: #2c2a24;
++        --oi-muted: #7a6e57;
++        --oi-green: #1e7a45;
++        --oi-red: #a93226;
++        --oi-amber: #8a6d1d;
++        --oi-call-bg: #fbe3e1;
++        --oi-put-bg: #e3f2e4;
++        --oi-pos: #1e7a45;
++        --oi-neg: #a93226;
++    }
++
++    #oi-structure {
 +        background: var(--oi-bg);
 +        color: var(--oi-text);
 +        border: 1px solid var(--oi-line);
@@ -1325,12 +1409,24 @@ index 0000000..e3076c7
 +
 +    #oi-structure * { box-sizing: border-box; }
 +
++    .oi-banner {
++        background: var(--oi-panel2);
++        border: 1px dashed var(--oi-amber);
++        border-radius: 6px;
++        padding: 6px 10px;
++        font-size: 0.78rem;
++        color: var(--oi-text);
++        margin-bottom: 10px;
++    }
++
++    .oi-banner b { color: var(--oi-amber); }
++
 +    .oi-bar {
 +        display: flex;
 +        flex-wrap: wrap;
 +        gap: 8px;
 +        align-items: center;
-+        margin-bottom: 12px;
++        margin-bottom: 10px;
 +    }
 +
 +    .oi-chip {
@@ -1347,6 +1443,8 @@ index 0000000..e3076c7
 +        border-color: var(--oi-purple);
 +        background: rgba(108, 92, 231, 0.25);
 +    }
++
++    .oi-chip.theme-chip { padding: 4px 10px; font-size: 0.74rem; letter-spacing: 0.04em; }
 +
 +    .oi-bar select,
 +    .oi-bar input {
@@ -1405,6 +1503,8 @@ index 0000000..e3076c7
 +        line-height: 1.1;
 +    }
 +
++    .oi-sub { font-size: 0.8rem; color: var(--oi-muted); margin-top: 2px; }
++
 +    .oi-kv {
 +        display: grid;
 +        grid-template-columns: 1fr auto;
@@ -1414,6 +1514,32 @@ index 0000000..e3076c7
 +
 +    .oi-kv span:nth-child(odd) { color: var(--oi-muted); }
 +    .oi-kv span:nth-child(even) { text-align: right; font-weight: 700; }
++
++    /* indices strip + pcr strip */
++    .oi-strip {
++        display: flex;
++        flex-wrap: wrap;
++        gap: 10px;
++        margin-bottom: 10px;
++    }
++
++    .oi-strip-box {
++        background: var(--oi-panel);
++        border: 1px solid var(--oi-line);
++        border-radius: 8px;
++        padding: 8px 12px;
++        min-width: 150px;
++        flex: 1 1 150px;
++    }
++
++    .oi-strip-box .label {
++        font-size: 0.7rem;
++        letter-spacing: 0.08em;
++        text-transform: uppercase;
++        color: var(--oi-muted);
++    }
++
++    .oi-strip-box .value { font-size: 1.05rem; font-weight: 800; margin-top: 2px; }
 +
 +    table.oi-table {
 +        width: 100%;
@@ -1437,10 +1563,10 @@ index 0000000..e3076c7
 +        letter-spacing: 0.04em;
 +    }
 +
-+    table.oi-table td.call { background: rgba(231, 76, 60, 0.13); }
-+    table.oi-table td.put { background: rgba(46, 204, 113, 0.13); }
-+    table.oi-table th.call { color: #ff9f95; }
-+    table.oi-table th.put { color: #7ce6a4; }
++    table.oi-table td.call { background: var(--oi-call-bg); }
++    table.oi-table td.put { background: var(--oi-put-bg); }
++    table.oi-table th.call { color: var(--oi-neg); }
++    table.oi-table th.put { color: var(--oi-pos); }
 +
 +    table.oi-table tr.oi-total td {
 +        font-weight: 800;
@@ -1458,25 +1584,20 @@ index 0000000..e3076c7
 +        white-space: nowrap;
 +    }
 +
-+    .oi-support { background: rgba(46, 204, 113, 0.22); color: #7ce6a4; }
-+    .oi-resistance { background: rgba(231, 76, 60, 0.22); color: #ff9f95; }
-+    .oi-neutral { background: rgba(147, 161, 187, 0.2); color: #c7d2e5; }
++    .oi-support { background: rgba(46, 204, 113, 0.22); color: var(--oi-pos); }
++    .oi-resistance { background: rgba(231, 76, 60, 0.22); color: var(--oi-neg); }
++    .oi-neutral { background: rgba(147, 161, 187, 0.2); color: var(--oi-text); }
 +    .oi-atm td { box-shadow: inset 2px 0 0 var(--oi-amber); }
 +
-+    .oi-pos { color: #7ce6a4; }
-+    .oi-neg { color: #ff9f95; }
++    .oi-pos { color: var(--oi-pos); }
++    .oi-neg { color: var(--oi-neg); }
 +
-+    .oi-run {
-+        font-weight: 800;
-+        border-radius: 4px;
-+        padding: 1px 6px;
-+    }
-+
-+    .oi-run-dot { background: rgba(147, 161, 187, 0.2); color: #c7d2e5; }
-+    .oi-run-one { background: rgba(52, 152, 219, 0.25); color: #7fc4f2; }
-+    .oi-run-four { background: rgba(245, 166, 35, 0.25); color: #ffc466; }
-+    .oi-run-six { background: rgba(46, 204, 113, 0.28); color: #7ce6a4; }
-+    .oi-run-ready { outline: 1px solid #7ce6a4; }
++    .oi-run { font-weight: 800; border-radius: 4px; padding: 1px 6px; }
++    .oi-run-dot { background: rgba(147, 161, 187, 0.2); color: var(--oi-text); }
++    .oi-run-one { background: rgba(52, 152, 219, 0.25); color: #3b8fd4; }
++    .oi-run-four { background: rgba(245, 166, 35, 0.25); color: var(--oi-amber); }
++    .oi-run-six { background: rgba(46, 204, 113, 0.28); color: var(--oi-pos); }
++    .oi-run-ready { outline: 1px solid var(--oi-pos); }
 +
 +    .oi-heat-pos-1 { background: rgba(46, 204, 113, 0.10); }
 +    .oi-heat-pos-2 { background: rgba(46, 204, 113, 0.22); }
@@ -1484,6 +1605,100 @@ index 0000000..e3076c7
 +    .oi-heat-neg-1 { background: rgba(231, 76, 60, 0.10); }
 +    .oi-heat-neg-2 { background: rgba(231, 76, 60, 0.22); }
 +    .oi-heat-neg-3 { background: rgba(231, 76, 60, 0.38); }
++
++    /* R/S bands (image ke R3 R2 R1 / S1 S2 S3 chips) */
++    .oi-bands {
++        display: flex;
++        flex-wrap: wrap;
++        gap: 8px;
++        align-items: center;
++        margin-bottom: 8px;
++    }
++
++    .oi-band {
++        display: inline-flex;
++        flex-direction: column;
++        align-items: center;
++        padding: 4px 10px;
++        border-radius: 6px;
++        font-size: 0.72rem;
++        font-weight: 800;
++        border: 1px solid var(--oi-line);
++    }
++
++    .oi-band.res { background: var(--oi-call-bg); color: var(--oi-neg); }
++    .oi-band.sup { background: var(--oi-put-bg); color: var(--oi-pos); }
++    .oi-band small { font-weight: 600; opacity: 0.8; font-size: 0.66rem; }
++
++    /* market structure */
++    .oi-structure-row {
++        display: grid;
++        grid-template-columns: 1fr auto;
++        gap: 4px 10px;
++        font-size: 0.82rem;
++    }
++
++    .oi-structure-row span:nth-child(odd) { color: var(--oi-muted); }
++
++    .oi-donut {
++        width: 120px;
++        height: 120px;
++        border-radius: 50%;
++        display: flex;
++        align-items: center;
++        justify-content: center;
++        position: relative;
++        margin: 0 auto;
++    }
++
++    .oi-donut::after {
++        content: "";
++        position: absolute;
++        inset: 16px;
++        background: var(--oi-panel);
++        border-radius: 50%;
++    }
++
++    .oi-donut-text {
++        position: relative;
++        z-index: 1;
++        text-align: center;
++        font-weight: 800;
++        font-size: 0.78rem;
++        line-height: 1.1;
++    }
++
++    .oi-donut-text b { display: block; font-size: 1.2rem; }
++
++    .oi-score-grid {
++        display: grid;
++        grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
++        gap: 4px;
++        margin-top: 8px;
++        max-height: 190px;
++        overflow-y: auto;
++    }
++
++    .oi-score-cell {
++        border: 1px solid var(--oi-line);
++        border-radius: 4px;
++        padding: 2px 4px;
++        font-size: 0.68rem;
++        font-weight: 700;
++        line-height: 1.25;
++        background: var(--oi-panel2);
++    }
++
++    .oi-score-cell b { display: block; font-size: 0.66rem; opacity: 0.85; }
++    .oi-score-cell.up { background: rgba(46, 204, 113, 0.18); color: var(--oi-pos); }
++    .oi-score-cell.down { background: rgba(231, 76, 60, 0.18); color: var(--oi-neg); }
++    .oi-score-cell.flat { color: var(--oi-muted); }
++
++    /* heatmap */
++    table.oi-heat td.bar { width: 46%; padding: 0; }
++    .oi-heat-bar { height: 14px; border-radius: 2px; opacity: 0.85; }
++    .oi-heat-bar.pos { background: var(--oi-green); margin-left: auto; }
++    .oi-heat-bar.neg { background: var(--oi-red); margin-right: auto; }
 +
 +    .oi-check {
 +        display: grid;
@@ -1496,15 +1711,9 @@ index 0000000..e3076c7
 +    }
 +
 +    .oi-check li { display: contents; }
-+
-+    .oi-check .mark {
-+        font-weight: 800;
-+        text-align: center;
-+    }
-+
++    .oi-check .mark { font-weight: 800; text-align: center; }
 +    .oi-check .ok .mark { color: var(--oi-green); }
 +    .oi-check .warn .mark { color: var(--oi-amber); }
-+    .oi-check .fail .mark { color: var(--oi-red); }
 +
 +    .oi-note {
 +        color: var(--oi-muted);
@@ -1523,20 +1732,16 @@ index 0000000..e3076c7
 +    }
 +
 +    .oi-error {
-+        color: #ff9f95;
-+        background: rgba(231, 76, 60, 0.12);
-+        border: 1px solid rgba(231, 76, 60, 0.4);
++        color: var(--oi-neg);
++        background: var(--oi-call-bg);
++        border: 1px solid var(--oi-red);
 +        border-radius: 6px;
 +        padding: 8px 10px;
 +        margin-bottom: 10px;
 +        font-size: 0.82rem;
 +    }
 +
-+    .oi-plan-direction {
-+        font-size: 1.05rem;
-+        font-weight: 800;
-+        margin: 6px 0 4px;
-+    }
++    .oi-plan-direction { font-size: 1.05rem; font-weight: 800; margin: 6px 0 4px; }
 +
 +    .oi-plan-row {
 +        display: grid;
@@ -1552,24 +1757,37 @@ index 0000000..e3076c7
 +        margin: 6px 0 0;
 +        padding-left: 16px;
 +        font-size: 0.78rem;
-+        color: #ffc466;
++        color: var(--oi-amber);
 +    }
 +
 +    .oi-exits li { margin-bottom: 2px; }
++
++    .oi-help {
++        background: var(--oi-panel);
++        border: 1px solid var(--oi-line);
++        border-radius: 8px;
++        padding: 10px 12px;
++        font-size: 0.82rem;
++        line-height: 1.5;
++    }
++
++    .oi-help summary { cursor: pointer; font-weight: 800; color: var(--oi-muted); }
++    .oi-help ul { margin: 8px 0 0; padding-left: 18px; }
++    .oi-help li { margin-bottom: 4px; }
 +</style>
 +
-+<section id="oi-structure">
++<section id="oi-structure" data-theme="dark">
 +    <div class="oi-bar">
 +        <button class="oi-chip active" data-oi-index="NIFTY" type="button">NIFTY</button>
 +        <button class="oi-chip" data-oi-index="BANKNIFTY" type="button">BANKNIFTY</button>
 +        <button class="oi-chip" data-oi-index="FINNIFTY" type="button">FINNIFTY</button>
 +        <button class="oi-chip" data-oi-index="SENSEX" type="button">SENSEX</button>
 +
-+        <label>Bucket / over
++        <label>Timeframe
 +            <select id="oi-bucket">
 +                <option value="1">1 min</option>
 +                <option value="2">2 min</option>
-+                <option value="3" selected>3 min (video)</option>
++                <option value="3" selected>3 min</option>
 +                <option value="5">5 min</option>
 +                <option value="10">10 min</option>
 +            </select>
@@ -1590,36 +1808,78 @@ index 0000000..e3076c7
 +            <input id="oi-time" type="time" />
 +        </label>
 +        <button class="oi-chip" id="oi-reload" type="button">Refresh</button>
-+        <button class="oi-chip" id="oi-live" type="button">Back to live</button>
++        <button class="oi-chip" id="oi-live" type="button">Live</button>
++
++        <span style="margin-left:auto; display:flex; gap:6px;">
++            <button class="oi-chip theme-chip active" data-oi-theme="dark" type="button">DARK</button>
++            <button class="oi-chip theme-chip" data-oi-theme="regular" type="button">REGULAR</button>
++            <button class="oi-chip theme-chip" data-oi-theme="classic" type="button">CLASSIC</button>
++        </span>
 +
 +        <div class="oi-status" id="oi-status">Loading OI structure…</div>
 +    </div>
 +
++    <div class="oi-banner" id="oi-banner">—</div>
 +    <div id="oi-error" class="oi-error" hidden></div>
++
++    <!-- INDICES strip (image: NIFTY 50 / NIFTY BANK) -->
++    <div class="oi-strip" id="oi-index-strip"></div>
++
++    <!-- PCR / support / resistance strip -->
++    <div class="oi-strip" id="oi-pcr-strip"></div>
 +
 +    <div class="oi-grid">
 +        <div class="oi-card">
 +            <h3 id="oi-index-title">NIFTY spot</h3>
 +            <div class="oi-spot" id="oi-spot">—</div>
-+            <div class="oi-kv" id="oi-spot-kv"></div>
++            <div class="oi-sub" id="oi-spot-sub"></div>
++            <div class="oi-kv" id="oi-spot-kv" style="margin-top:8px;"></div>
++        </div>
++
++        <div class="oi-card">
++            <h3>Market structure — 50 stocks</h3>
++            <div style="display:flex; gap:12px; align-items:center;">
++                <div class="oi-donut" id="oi-donut">
++                    <div class="oi-donut-text" id="oi-donut-text">—</div>
++                </div>
++                <div style="flex:1;">
++                    <div id="oi-breadth-verdict" class="oi-badge oi-neutral">—</div>
++                    <div class="oi-structure-row" id="oi-breadth-kv" style="margin-top:6px;"></div>
++                    <div id="oi-held" style="margin-top:6px; font-size:12px; color:var(--oi-muted);"></div>
++                </div>
++            </div>
++            <div class="oi-score-grid" id="oi-score-grid"></div>
++            <div class="oi-note" id="oi-breadth-note"></div>
 +        </div>
 +
 +        <div class="oi-card">
 +            <h3>Key levels (OI based)</h3>
 +            <div class="oi-kv" id="oi-keylevels"></div>
-+            <div class="oi-note">
-+                Chhat (छत) = call writers = resistance = red.
-+                Farsh (फर्श) = put writers = support = green.
-+            </div>
++            <div class="oi-note" id="oi-ceiling-floor"></div>
 +        </div>
++    </div>
 +
++    <div class="oi-grid">
 +        <div class="oi-card">
-+            <h3>Trade plan (video 1 rules)</h3>
++            <h3>Trade plan (video rules)</h3>
 +            <div id="oi-plan-head" class="oi-badge oi-neutral">—</div>
 +            <div class="oi-plan-direction" id="oi-plan-direction">—</div>
 +            <div class="oi-note" id="oi-plan-reason" style="margin-top:0;"></div>
 +            <div class="oi-plan-row" id="oi-plan-kv" style="margin-top:8px;"></div>
 +            <ul class="oi-exits" id="oi-plan-exits"></ul>
++        </div>
++
++        <div class="oi-card">
++            <h3>Heatmap — change in OI</h3>
++            <div class="oi-wrap">
++                <table class="oi-table oi-heat" id="oi-heatmap">
++                    <thead>
++                        <tr><th class="call">CALLS</th><th>STRIKE</th><th class="put">PUTS</th></tr>
++                    </thead>
++                    <tbody></tbody>
++                </table>
++            </div>
++            <div class="oi-note">Bar = us strike ka OI change (chhat laal, farsh hara).</div>
 +        </div>
 +    </div>
 +
@@ -1630,13 +1890,17 @@ index 0000000..e3076c7
 +
 +    <div class="oi-card" style="margin-bottom:12px;">
 +        <h3>Three strike range — verdict</h3>
++        <div class="oi-bands" id="oi-bands"></div>
 +        <div class="oi-wrap">
 +            <table class="oi-table" id="oi-three">
 +                <thead>
 +                    <tr>
++                        <th class="call">Call IV</th>
++                        <th class="call">Call OI chg</th>
 +                        <th>Strike</th>
-+                        <th class="call">Call OI chg (chhat)</th>
-+                        <th class="put">Put OI chg (farsh)</th>
++                        <th class="put">Put OI chg</th>
++                        <th class="put">Put IV</th>
++                        <th>PCR</th>
 +                        <th>Difference</th>
 +                        <th>Verdict</th>
 +                    </tr>
@@ -1644,14 +1908,15 @@ index 0000000..e3076c7
 +                <tbody></tbody>
 +            </table>
 +        </div>
-+        <div class="oi-note" id="oi-three-note">
-+            Difference = Put OI change − Call OI change (scorecard: kaun kitne "runs" aage).
-+            Positive → farsh aage (bullish), negative → chhat aage (bearish).
-+        </div>
++        <div class="oi-note" id="oi-three-note"></div>
 +    </div>
 +
 +    <div class="oi-card" style="margin-bottom:12px;">
 +        <h3>Change in OI — intraday (har bucket = ek over)</h3>
++        <div class="oi-note" style="margin-top:0; margin-bottom:6px;">
++            ranked over the last 30 minutes · runner-up shown above 75% ·
++            theme buttons neeche/side me hain
++        </div>
 +        <div class="oi-wrap">
 +            <table class="oi-table" id="oi-intraday">
 +                <thead></thead>
@@ -1675,8 +1940,10 @@ index 0000000..e3076c7
 +                    <thead>
 +                        <tr>
 +                            <th>SP</th>
++                            <th class="call">Call IV</th>
 +                            <th class="call">Call chg</th>
 +                            <th class="put">Put chg</th>
++                            <th class="put">Put IV</th>
 +                            <th>Net OI chg</th>
 +                            <th>Net OI</th>
 +                            <th class="call">Call vol</th>
@@ -1706,6 +1973,21 @@ index 0000000..e3076c7
 +            </div>
 +        </div>
 +    </div>
++
++    <details class="oi-help" style="margin-top:12px;">
++        <summary>How to use (video ke rules — 30 second me)</summary>
++        <ul>
++            <li><b>Chhat</b> = call writer = resistance (laal). <b>Farsh</b> = put writer = support (hara).</li>
++            <li><b>Difference</b> = scorecard: put OI chg − call OI chg. +ve → farsh aage, −ve → chhat aage.</li>
++            <li><b>Change in difference</b> = is over (3 min) me kitne naye aaye / nikle.</li>
++            <li>Score: dot ball (&lt;1L) chhod do · 1 run (1–5L) 3 baar · 4 runs (5–15L) 2 baar · 6 runs (&gt;15L) 1 baar.</li>
++            <li>Trade sirf <b>100-level</b> par: level ke neeche candle close + negative data = PUT;
++                 level ke upar breakout + 15–50 pt retracement + positive data = CALL.</li>
++            <li>SL 25 point (badi candle par zyada). Trail Gann levels par. Naked buy: pehla target 30 pt, phir cost-to-cost.</li>
++            <li>Level par 2–3 baar sideways → exit. Bees me trade nahi — sirf clear data par.</li>
++            <li>Note: candle direction abhi <b>spot move</b> se check hota hai (app candles load nahi karta).</li>
++        </ul>
++    </details>
 +</section>
 +
 +<script>
@@ -1717,6 +1999,7 @@ index 0000000..e3076c7
 +            bucket: "3",
 +            center: "",
 +            numbers: "lakh",
++            theme: "dark",
 +            date: "",
 +            time: "",
 +            request: null,
@@ -1731,7 +2014,6 @@ index 0000000..e3076c7
 +            return Number(value).toLocaleString("en-IN");
 +        }
 +
-+        // Video: numbers lakh/crore me padho (260 = 2 crore 60 lakh).
 +        function money(value) {
 +            if (value === null || value === undefined || value === "") {
 +                return "—";
@@ -1759,20 +2041,17 @@ index 0000000..e3076c7
 +        function heatClass(value) {
 +            var magnitude = Math.abs(Number(value) || 0);
 +            var steps = magnitude >= 1500000 ? 3 : magnitude >= 500000 ? 2 : magnitude >= 100000 ? 1 : 0;
-+            if (!steps) {
-+                return "";
-+            }
-+            return "oi-heat-" + (value > 0 ? "pos-" : "neg-") + steps;
++            return steps ? "oi-heat-" + (value > 0 ? "pos-" : "neg-") + steps : "";
 +        }
 +
 +        function runBadge(row) {
 +            var extra = "";
-+            if (row.runs_level === "dot") {
-+                extra = "";
-+            } else if (row.confirmed) {
-+                extra = " ✓";
-+            } else if (row.confirm_need > 1) {
-+                extra = " " + row.confirm_count + "/" + row.confirm_need;
++            if (row.runs_level !== "dot") {
++                if (row.confirmed) {
++                    extra = " ✓";
++                } else if (row.confirm_need > 1) {
++                    extra = " " + row.confirm_count + "/" + row.confirm_need;
++                }
 +            }
 +            var cls = "oi-run oi-run-" + row.runs_level + (row.confirmed ? " oi-run-ready" : "");
 +            return '<span class="' + cls + '">' + row.runs_label + extra + "</span>";
@@ -1783,16 +2062,55 @@ index 0000000..e3076c7
 +                side === "resistance" ? "resistance" : "neutral") + '">' + text + "</span>";
 +        }
 +
++        function signClass(value) {
++            return (Number(value) || 0) >= 0 ? "oi-pos" : "oi-neg";
++        }
++
++        function renderStrip(payload) {
++            var strip = payload.index_strip || [];
++            document.getElementById("oi-index-strip").innerHTML = strip.map(function (row) {
++                return '<div class="oi-strip-box"><div class="label">' + row.name +
++                    '</div><div class="value">' + fmt(row.last) + "</div>" +
++                    '<div class="' + signClass(row.change) + '">' + (row.change >= 0 ? "+" : "") +
++                    fmt(row.change) + " (" + row.percent + "%)</div></div>";
++            }).join("") || '<div class="oi-strip-box"><div class="label">INDICES</div>' +
++                '<div class="value">NSE strip unavailable</div></div>';
++
++            var levels = payload.key_levels;
++            document.getElementById("oi-pcr-strip").innerHTML = [
++                ["PCR", levels.pcr],
++                ["SUPPORT", fmt(levels.support)],
++                ["RESISTANCE", fmt(levels.resistance)],
++                ["ATM", fmt(payload.atm)],
++                ["EXPIRY", payload.expiry || "—"]
++            ].map(function (row) {
++                return '<div class="oi-strip-box"><div class="label">' + row[0] +
++                    '</div><div class="value">' + row[1] + "</div></div>";
++            }).join("");
++        }
++
++        function renderBanner(payload) {
++            var banner = document.getElementById("oi-banner");
++            banner.innerHTML = payload.market.open
++                ? "<b>LIVE</b> — " + payload.market.as_of + " · live structure updates every " +
++                  payload.history.sample_seconds + "s"
++                : "<b>MARKET CLOSED</b> — " + (payload.market.note || "") +
++                  " · live data resumes at 09:15 IST";
++        }
++
 +        function renderSpot(payload) {
 +            document.getElementById("oi-index-title").textContent = payload.index + " spot";
 +            document.getElementById("oi-spot").textContent = fmt(payload.spot);
++            var diff = (payload.spot - (payload.prev_close || payload.spot));
++            document.getElementById("oi-spot-sub").innerHTML =
++                '<span class="' + signClass(diff) + '">' + (diff >= 0 ? "+" : "") +
++                diff.toFixed(2) + " (" + ((payload.prev_close ? (diff / payload.prev_close) * 100 : 0)).toFixed(2) +
++                "%)</span> · " + (payload.source || "");
 +            var rows = [
 +                ["ATM", fmt(payload.atm)],
 +                ["Day high", fmt(payload.day_high)],
 +                ["Day low", fmt(payload.day_low)],
 +                ["Prev close", fmt(payload.prev_close)],
-+                ["PCR (OI)", payload.key_levels.pcr],
-+                ["Expiry", payload.expiry || "—"],
 +                ["Source", payload.source || "—"],
 +                ["Session", payload.session.morning_window
 +                    ? "morning " + payload.session.window_label
@@ -1816,8 +2134,108 @@ index 0000000..e3076c7
 +            ];
 +            document.getElementById("oi-keylevels").innerHTML = rows.map(function (row) {
 +                var highlight = row[0] === "Spot" ? ' style="color:#f5a623;"' : "";
-+                return '<span style="color:#93a1bb;">' + row[0] + "</span><span" + highlight +
++                return '<span style="color:var(--oi-muted);">' + row[0] + "</span><span" + highlight +
 +                    ">" + row[1] + "</span>";
++            }).join("");
++
++            var bands = payload.bands || {};
++            document.getElementById("oi-ceiling-floor").innerHTML =
++                (bands.note || "") + " · " +
++                '<span class="oi-neg">chhat (call writer)</span> / ' +
++                '<span class="oi-pos">farsh (put writer)</span>';
++        }
++
++        function renderBreadth(payload) {
++            var breadth = payload.breadth || {};
++            var grid = document.getElementById("oi-score-grid");
++            var verdict = document.getElementById("oi-breadth-verdict");
++            var kv = document.getElementById("oi-breadth-kv");
++            var note = document.getElementById("oi-breadth-note");
++            var donut = document.getElementById("oi-donut");
++            var donutText = document.getElementById("oi-donut-text");
++
++            if (!breadth.available) {
++                verdict.textContent = "Unavailable";
++                verdict.className = "oi-badge oi-neutral";
++                kv.innerHTML = "";
++                grid.innerHTML = "";
++                note.textContent = breadth.reason || "NSE breadth feed nahi mili.";
++                donut.style.background = "conic-gradient(var(--oi-line) 0deg 360deg)";
++                donutText.innerHTML = "—";
++                return;
++            }
++
++            var total = breadth.total;
++            var upAngle = (breadth.rising / total) * 360;
++            var downAngle = upAngle + (breadth.falling / total) * 360;
++            donut.style.background = "conic-gradient(var(--oi-green) 0deg " + upAngle +
++                "deg, var(--oi-red) " + upAngle + "deg " + downAngle +
++                "deg, var(--oi-muted) " + downAngle + "deg 360deg)";
++            donutText.innerHTML = "<b>" + breadth.rising + "</b>of " + total + " stocks";
++
++            verdict.textContent = breadth.verdict;
++            verdict.className = "oi-badge " + (breadth.verdict === "BULLISH" ? "oi-support" :
++                breadth.verdict === "BEARISH" ? "oi-resistance" : "oi-neutral");
++            kv.innerHTML = [
++                ["Rising stocks", breadth.rising + " / " + total],
++                ["Falling stocks", breadth.falling + " / " + total],
++                ["Flat stocks", breadth.flat + " / " + total],
++                ["Bullish share", breadth.bullish_pct + "%"]
++            ].map(function (row) {
++                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
++            }).join("");
++            grid.innerHTML = (breadth.stocks || []).slice(0, 50).map(function (row) {
++                var cls = row.change > breadth.band ? "up" : row.change < -breadth.band ? "down" : "flat";
++                return '<div class="oi-score-cell ' + cls + '"><b>' + row.symbol + "</b>" +
++                    (row.change >= 0 ? "+" : "") + row.change.toFixed(2) + "%</div>";
++            }).join("");
++            var hold = payload.market_structure || {};
++            var held = document.getElementById("oi-held");
++            if (hold.held_for) {
++                held.innerHTML = "Bias <b>" + hold.bias + "</b> held for <b>" + hold.held_for +
++                    "</b> (" + hold.held_buckets + " buckets)";
++            } else {
++                held.textContent = "";
++            }
++            note.textContent = breadth.index + " stocks, ±" + breadth.band +
++                "% flat band · as of " + (breadth.as_of || "") + " · " + breadth.source;
++        }
++
++        function renderBands(payload) {
++            var bands = payload.bands || {resistance: [], support: []};
++            var html = [];
++            bands.support.slice().reverse().forEach(function (row) {
++                html.push('<span class="oi-band sup"><small>' + row.label + "</small>" + fmt(row.strike) +
++                    "<small>" + money(row.oi) + "</small></span>");
++            });
++            html.push('<span style="color:var(--oi-muted); font-weight:700;">SPOT ' +
++                fmt(payload.spot) + "</span>");
++            bands.resistance.slice().reverse().forEach(function (row) {
++                html.push('<span class="oi-band res"><small>' + row.label + "</small>" + fmt(row.strike) +
++                    "<small>" + money(row.oi) + "</small></span>");
++            });
++            document.getElementById("oi-bands").innerHTML = html.join("");
++        }
++
++        function renderHeatmap(payload) {
++            var ladder = payload.ladder || [];
++            if (!ladder.length) {
++                document.querySelector("#oi-heatmap tbody").innerHTML =
++                    '<tr><td colspan="3" style="text-align:center;color:var(--oi-muted);">No data</td></tr>';
++                return;
++            }
++            var maxValue = Math.max.apply(null, ladder.map(function (row) {
++                return Math.max(Math.abs(row.call_chg), Math.abs(row.put_chg));
++            }).concat([1]));
++            document.querySelector("#oi-heatmap tbody").innerHTML = ladder.map(function (row) {
++                var callWidth = Math.round(Math.abs(row.call_chg) / maxValue * 100);
++                var putWidth = Math.round(Math.abs(row.put_chg) / maxValue * 100);
++                return "<tr class='" + (row.atm ? "oi-atm" : "") + "'>" +
++                    '<td class="bar"><div class="oi-heat-bar ' + (row.call_chg >= 0 ? "pos" : "neg") +
++                    '" style="width:' + callWidth + '%"></div></td>' +
++                    "<td>" + fmt(row.strike) + "</td>" +
++                    '<td class="bar"><div class="oi-heat-bar ' + (row.put_chg >= 0 ? "pos" : "neg") +
++                    '" style="width:' + putWidth + '%"></div></td></tr>';
 +            }).join("");
 +        }
 +
@@ -1830,26 +2248,21 @@ index 0000000..e3076c7
 +
 +            var direction = document.getElementById("oi-plan-direction");
 +            direction.textContent = plan.direction;
-+            direction.style.color = plan.direction.indexOf("PUT") === 0 ? "#ff9f95" :
-+                plan.direction.indexOf("CALL") === 0 ? "#7ce6a4" : "#93a1bb";
-+
++            direction.style.color = plan.direction.indexOf("PUT") === 0 ? "var(--oi-neg)" :
++                plan.direction.indexOf("CALL") === 0 ? "var(--oi-pos)" : "var(--oi-muted)";
 +            document.getElementById("oi-plan-reason").textContent = plan.reason;
 +
 +            var kv = [];
 +            if (plan.level) {
-+                kv.push(["Nearest 100-level",
-+                    fmt(plan.level.price) + " (" + (plan.gap_to_level >= 0 ? "+" : "") +
-+                    Math.round(plan.gap_to_level) + " pts)"]);
++                kv.push(["Nearest 100-level", fmt(plan.level.price) + " (" +
++                    (plan.gap_to_level >= 0 ? "+" : "") + Math.round(plan.gap_to_level) + " pts)"]);
 +            }
 +            if (plan.crossed_level) {
 +                kv.push(["Level cross", fmt(plan.crossed_level.price)]);
 +            }
-+            if (plan.stop_loss && plan.stop_loss.price) {
-+                kv.push(["Stop loss", fmt(plan.stop_loss.price) + " (" +
-+                    Math.round(plan.stop_loss.points) + " pts)"]);
-+            } else {
-+                kv.push(["Stop loss", "25 pts (entry ke baad)"]);
-+            }
++            kv.push(["Stop loss", plan.stop_loss && plan.stop_loss.price
++                ? fmt(plan.stop_loss.price) + " (" + Math.round(plan.stop_loss.points) + " pts)"
++                : "25 pts (entry ke baad)"]);
 +            (plan.targets || []).forEach(function (target) {
 +                kv.push([target.label, fmt(target.price) + " · " + Math.round(target.points) + " pts"]);
 +            });
@@ -1857,13 +2270,13 @@ index 0000000..e3076c7
 +                (plan.spot_move >= 0 ? "+" : "") + Math.round(plan.spot_move) + " pts"]);
 +            document.getElementById("oi-plan-kv").innerHTML = kv.map(function (row) {
 +                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
-+            }).join("") + '<span style="grid-column:1 / -1; color:#93a1bb; font-weight:400;">' +
++            }).join("") + '<span style="grid-column:1 / -1; color:var(--oi-muted); font-weight:400;">' +
 +                plan.naked_buy + "</span>";
 +
-+            var exits = document.getElementById("oi-plan-exits");
-+            exits.innerHTML = (plan.exit_warnings || []).map(function (item) {
-+                return "<li>" + item + "</li>";
-+            }).join("");
++            document.getElementById("oi-plan-exits").innerHTML =
++                (plan.exit_warnings || []).map(function (item) {
++                    return "<li>" + item + "</li>";
++                }).join("");
 +        }
 +
 +        function renderSetup(payload) {
@@ -1877,27 +2290,32 @@ index 0000000..e3076c7
 +        function renderThreeStrike(payload) {
 +            var body = document.querySelector("#oi-three tbody");
 +            var rows = payload.three_strike.rows.map(function (row) {
-+                var atm = row.strike === payload.atm ? " oi-atm" : "";
-+                return "<tr class='" + atm.trim() + "'><td>" + fmt(row.strike) + "</td>" +
++                var atm = row.strike === payload.atm ? "oi-atm" : "";
++                return "<tr class='" + atm + "'>" +
++                    '<td class="call">' + (row.call_iv ? row.call_iv.toFixed(1) : "—") + "</td>" +
 +                    '<td class="call">' + signedMoney(row.call_chg) + "</td>" +
++                    "<td>" + fmt(row.strike) + "</td>" +
 +                    '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
++                    '<td class="put">' + (row.put_iv ? row.put_iv.toFixed(1) : "—") + "</td>" +
++                    "<td>" + row.pcr + "</td>" +
 +                    '<td class="' + heatClass(row.delta) + '">' + signedMoney(row.delta) + "</td>" +
 +                    "<td>" + badge(row.side, row.verdict) + "</td></tr>";
 +            });
 +            var totals = payload.three_strike.totals;
-+            rows.push('<tr class="oi-total"><td>Total</td><td class="call">' +
-+                signedMoney(totals.call_chg) + '</td><td class="put">' + signedMoney(totals.put_chg) +
-+                '</td><td>' + signedMoney(totals.delta) + "</td><td>" +
++            rows.push('<tr class="oi-total"><td class="call">—</td><td class="call">' +
++                signedMoney(totals.call_chg) + '</td><td>Total</td><td class="put">' +
++                signedMoney(totals.put_chg) + '</td><td class="put">—</td><td>—</td><td>' +
++                signedMoney(totals.delta) + "</td><td>" +
 +                badge(totals.verdict_side, totals.delta > 0 ? "Farsh aage" : "Chhat aage") +
 +                "</td></tr>");
 +            body.innerHTML = rows.join("");
 +
-+            var note = document.getElementById("oi-three-note");
-+            note.innerHTML = "Difference = Put OI change − Call OI change. Positive → farsh " +
-+                "(put writer) aage, negative → chhat (call writer) aage." +
++            document.getElementById("oi-three-note").innerHTML =
++                "Difference = Put OI change − Call OI change. Positive → farsh (put writer) aage, " +
++                "negative → chhat (call writer) aage." +
 +                (payload.window_centered ? "" :
-+                    ' <span style="color:#ffc466;">Window ATM se shuru nahi ho raha — video: teen ' +
-+                    'strike price spot ke aas-paas (ATM + 2) rakho.</span>');
++                    ' <span style="color:var(--oi-amber);">Window ATM se shuru nahi ho raha — ' +
++                    "video: teen strike price spot ke aas-paas (ATM + 2) rakho.</span>");
 +        }
 +
 +        function renderIntraday(payload) {
@@ -1905,25 +2323,25 @@ index 0000000..e3076c7
 +            var head = table.querySelector("thead");
 +            var body = table.querySelector("tbody");
 +            var strikes = payload.three_strike.rows.map(function (row) { return row.strike; });
-+            var headRow = "<tr><th>Time</th><th>Spot</th>";
++            var headRow = "<tr><th>TIME</th>";
 +            strikes.forEach(function (strike) {
 +                headRow += '<th class="call">' + fmt(strike) + " C</th>" +
 +                    '<th class="put">' + fmt(strike) + " P</th>";
 +            });
-+            headRow += '<th class="call">Call OI chg</th><th class="put">Put OI chg</th>' +
-+                "<th>Difference</th><th>Change in difference</th><th>Runs</th><th>Rev signal</th></tr>";
++            headRow += '<th class="call">CALL OI CHANGE</th><th class="put">PUT OI CHANGE</th>' +
++                "<th>DIFFERENCE</th><th>CHANGE IN DIFFERENCE</th><th>RUNS</th><th>REV. SIGNAL</th></tr>";
 +            head.innerHTML = headRow;
 +
 +            var rows = payload.intraday.rows;
 +            if (!rows.length) {
 +                body.innerHTML = '<tr><td colspan="' + (strikes.length * 2 + 7) +
-+                    '" style="text-align:center;color:#93a1bb;">Abhi ek bhi bucket record nahi hua. ' +
-+                    "Sampler har " + payload.history.sample_seconds + "s par snapshot leta hai — " +
-+                    "thodi der baad refresh karein.</td></tr>";
++                    '" style="text-align:center;color:var(--oi-muted);">Abhi ek bhi bucket record ' +
++                    "nahi hua. Sampler har " + payload.history.sample_seconds + "s par snapshot leta hai " +
++                    "— thodi der baad refresh karein.</td></tr>";
 +                return;
 +            }
 +            body.innerHTML = rows.map(function (row) {
-+                var cells = "<tr><td>" + row.time + "</td><td>" + fmt(row.spot) + "</td>";
++                var cells = "<tr><td>" + row.time + "</td>";
 +                strikes.forEach(function (strike, position) {
 +                    var cell = (row.strikes && row.strikes[position]) || {};
 +                    cells += '<td class="call">' + signedMoney(cell.call_chg || 0) + "</td>" +
@@ -1936,7 +2354,7 @@ index 0000000..e3076c7
 +                    "<td>" + runBadge(row) + "</td>" +
 +                    "<td>" + (row.reversal
 +                        ? badge(row.reversal === "BULLISH" ? "support" : "resistance", row.reversal)
-+                        : '<span style="color:#93a1bb;">—</span>') + "</td></tr>";
++                        : '<span style="color:var(--oi-muted);">—</span>') + "</td></tr>";
 +                return cells;
 +            }).join("");
 +        }
@@ -1945,25 +2363,25 @@ index 0000000..e3076c7
 +            var body = document.querySelector("#oi-ladder tbody");
 +            body.innerHTML = payload.ladder.map(function (row) {
 +                return "<tr class='" + (row.atm ? "oi-atm" : "") + "'><td>" + fmt(row.strike) +
-+                    '</td><td class="call">' + signedMoney(row.call_chg) + "</td>" +
++                    '</td><td class="call">' + (row.call_iv ? row.call_iv.toFixed(1) : "—") + "</td>" +
++                    '<td class="call">' + signedMoney(row.call_chg) + "</td>" +
 +                    '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
++                    '<td class="put">' + (row.put_iv ? row.put_iv.toFixed(1) : "—") + "</td>" +
 +                    '<td class="' + heatClass(row.net_oi_change) + '">' + signedMoney(row.net_oi_change) + "</td>" +
 +                    "<td>" + signedMoney(row.net_oi) + "</td>" +
 +                    '<td class="call">' + money(row.call_vol) + "</td>" +
 +                    '<td class="put">' + money(row.put_vol) + "</td>" +
 +                    "<td>" + (row.verdict === "support" ? '<span class="oi-pos">Support</span>' :
 +                        row.verdict === "resistance" ? '<span class="oi-neg">Resistance</span>' :
-+                        '<span style="color:#93a1bb;">Neutral</span>') + "</td></tr>";
++                        '<span style="color:var(--oi-muted);">Neutral</span>') + "</td></tr>";
 +            }).join("");
 +        }
 +
 +        function renderLevels(payload) {
 +            var levels = payload.levels;
-+            var nearestGann = levels.nearest_gann;
-+            var nearestHundred = levels.nearest_100;
 +            var kv = [
-+                ["Nearest 100-level", nearestHundred ? fmt(nearestHundred.price) : "—"],
-+                ["Nearest Gann (trail)", nearestGann ? fmt(nearestGann.price) : "—"],
++                ["Nearest 100-level", levels.nearest_100 ? fmt(levels.nearest_100.price) : "—"],
++                ["Nearest Gann (trail)", levels.nearest_gann ? fmt(levels.nearest_gann.price) : "—"],
 +                ["Prev day high", fmt(levels.prev_day ? levels.prev_day.high : null)],
 +                ["Prev day low", fmt(levels.prev_day ? levels.prev_day.low : null)]
 +            ];
@@ -1972,9 +2390,9 @@ index 0000000..e3076c7
 +            }).join("");
 +
 +            var combined = levels.hundred.map(function (level) {
-+                return { price: level.price, type: "100-interval" };
++                return {price: level.price, type: "100-interval"};
 +            }).concat(levels.gann.map(function (level) {
-+                return { price: level.price, type: "Gann " + level.label.replace("GANN", "") };
++                return {price: level.price, type: "Gann " + level.label.replace("GANN", "")};
 +            }));
 +            combined.sort(function (a, b) {
 +                return Math.abs(a.price - payload.spot) - Math.abs(b.price - payload.spot);
@@ -2005,10 +2423,15 @@ index 0000000..e3076c7
 +        function render(payload) {
 +            document.getElementById("oi-error").hidden = true;
 +            fillCenterChoices(payload);
++            renderBanner(payload);
++            renderStrip(payload);
 +            renderSpot(payload);
 +            renderKeyLevels(payload);
++            renderBreadth(payload);
 +            renderTradePlan(payload);
++            renderHeatmap(payload);
 +            renderSetup(payload);
++            renderBands(payload);
 +            renderThreeStrike(payload);
 +            renderIntraday(payload);
 +            renderLadder(payload);
@@ -2037,10 +2460,7 @@ index 0000000..e3076c7
 +            if (!state.began) {
 +                return;
 +            }
-+            var params = new URLSearchParams({
-+                index: state.index,
-+                bucket: state.bucket
-+            });
++            var params = new URLSearchParams({index: state.index, bucket: state.bucket});
 +            if (state.center) {
 +                params.set("center", state.center);
 +            }
@@ -2055,10 +2475,7 @@ index 0000000..e3076c7
 +            }
 +            var controller = new AbortController();
 +            state.request = controller;
-+            fetch("/oi/structure?" + params.toString(), {
-+                cache: "no-store",
-+                signal: controller.signal
-+            })
++            fetch("/oi/structure?" + params.toString(), {cache: "no-store", signal: controller.signal})
 +                .then(function (response) {
 +                    return response.json().then(function (payload) {
 +                        if (!response.ok) {
@@ -2101,6 +2518,30 @@ index 0000000..e3076c7
 +                    load();
 +                });
 +            });
++
++            document.querySelectorAll("[data-oi-theme]").forEach(function (button) {
++                button.addEventListener("click", function () {
++                    document.querySelectorAll("[data-oi-theme]").forEach(function (other) {
++                        other.classList.toggle("active", other === button);
++                    });
++                    state.theme = button.dataset.oiTheme;
++                    document.getElementById("oi-structure").dataset.theme = state.theme;
++                    try {
++                        window.localStorage.setItem("loca-oi-theme", state.theme);
++                    } catch (error) { /* ignore */ }
++                });
++            });
++
++            try {
++                var savedTheme = window.localStorage.getItem("loca-oi-theme");
++                if (savedTheme) {
++                    state.theme = savedTheme;
++                    document.getElementById("oi-structure").dataset.theme = savedTheme;
++                    document.querySelectorAll("[data-oi-theme]").forEach(function (button) {
++                        button.classList.toggle("active", button.dataset.oiTheme === savedTheme);
++                    });
++                }
++            } catch (error) { /* ignore */ }
 +
 +            document.getElementById("oi-bucket").addEventListener("change", function (event) {
 +                state.bucket = event.target.value;
@@ -2153,10 +2594,10 @@ index 0000000..e3076c7
 +</script>
 diff --git a/oi_structure.py b/oi_structure.py
 new file mode 100644
-index 0000000..fa12b3b
+index 0000000..e5b5c29
 --- /dev/null
 +++ b/oi_structure.py
-@@ -0,0 +1,936 @@
+@@ -0,0 +1,1120 @@
 +"""OI Structure engine for LOCa.
 +
 +Yeh module wahi cheezein calculate karta hai jo video/IndexOI sheet me hain:
@@ -2291,26 +2732,54 @@ index 0000000..fa12b3b
 +    return float(diffs[len(diffs) // 2])
 +
 +
++def _iv_map(json_obj: dict) -> dict:
++    """Strike -> (call IV, put IV) — image ka "IV/A" column ke liye."""
++    ivs = {}
++    for row in (json_obj.get("records", {}) or {}).get("data", []) or []:
++        try:
++            strike = float(row.get("strikePrice"))
++        except (TypeError, ValueError):
++            continue
++        call = row.get("CE") or {}
++        put = row.get("PE") or {}
++        try:
++            call_iv = round(float(call.get("impliedVolatility") or 0), 2)
++        except (TypeError, ValueError):
++            call_iv = 0.0
++        try:
++            put_iv = round(float(put.get("impliedVolatility") or 0), 2)
++        except (TypeError, ValueError):
++            put_iv = 0.0
++        ivs[strike] = (call_iv, put_iv)
++    return ivs
++
++
 +def _latest_snapshot(index: str) -> dict:
 +    json_obj, source = dp._provider_option_chain_json(index)
 +    df = dp.raw_to_dataframe(json_obj)
 +    underlying = dp._underlying_value(json_obj, index)
++    ivs = _iv_map(json_obj)
 +
 +    rows = {}
-+    for record in df.itertuples(index=False):
++    for record in df.to_dict("records"):
 +        try:
-+            strike = float(record.STRIKE)
-+        except (TypeError, ValueError):
++            strike = float(record["STRIKE"])
++        except (KeyError, TypeError, ValueError):
 +            continue
++        call_iv, put_iv = ivs.get(strike, (0.0, 0.0))
 +        rows[strike] = {
-+            "call_oi": float(record.openInterest_c),
-+            "put_oi": float(record.openInterest_p),
-+            "call_chg": float(record.CHNG_OI_c),
-+            "put_chg": float(record.CHNG_OI_p),
-+            "call_vol": float(record.VOLUME_c),
-+            "put_vol": float(record.VOLUME_p),
-+            "call_ltp": float(record.LTP_c),
-+            "put_ltp": float(record.LTP_p),
++            "call_oi": float(record.get("openInterest_c") or 0),
++            "put_oi": float(record.get("openInterest_p") or 0),
++            "call_chg": float(record.get("CHNG_OI_c") or 0),
++            "put_chg": float(record.get("CHNG_OI_p") or 0),
++            "call_vol": float(record.get("VOLUME_c") or 0),
++            "put_vol": float(record.get("VOLUME_p") or 0),
++            "call_ltp": float(record.get("LTP_c") or 0),
++            "put_ltp": float(record.get("LTP_p") or 0),
++            "call_iv": call_iv,
++            "put_iv": put_iv,
++            "call_pct": float(record.get("%_c") or 0),
++            "put_pct": float(record.get("%_p") or 0),
 +        }
 +    if not rows:
 +        raise dp.DataProviderError("The provider returned no usable option-chain rows.")
@@ -2460,6 +2929,130 @@ index 0000000..fa12b3b
 +        _sampler_stop.clear()
 +        _sampler = Thread(target=_sample_loop, name="loca-oi-sampler", daemon=True)
 +        _sampler.start()
++
++
++# --------------------------------------------------------------------------- #
++# index strip + stock breadth (image ka N Structure / THREE-STRIKE header)
++# --------------------------------------------------------------------------- #
++BREADTH_FLAT_BAND = 0.25          # image: "within ±0.25% of yesterday's close"
++_BREADTH_SYMBOLS = {
++    "NIFTY": "NIFTY 50",
++    "BANKNIFTY": "NIFTY BANK",
++    "FINNIFTY": "NIFTY FIN SERVICE",
++}
++
++
++def index_strip() -> list[dict]:
++    """INDICES table: NIFTY 50 / NIFTY BANK — last, change, %."""
++    def load():
++        try:
++            return dp._nse_json("/api/allIndices")
++        except Exception:  # noqa: BLE001 - failure bhi cache ho, request na atke
++            return {"__error__": True, "data": []}
++
++    try:
++        payload = dp._cached_payload("all-indices", load)
++    except Exception:  # noqa: BLE001
++        return []
++    wanted = ("NIFTY 50", "NIFTY BANK")
++    strip = []
++    for item in payload.get("data", []) or []:
++        name = item.get("index")
++        if name not in wanted:
++            continue
++        try:
++            strip.append({
++                "name": name,
++                "last": round(float(item["last"]), 2),
++                "change": round(float(item.get("variation") or 0), 2),
++                "percent": round(float(item.get("percentChange") or 0), 2),
++            })
++        except (KeyError, TypeError, ValueError):
++            continue
++    return strip
++
++
++def market_breadth(index: str) -> dict:
++    """50 stocks ka breadth: rising / falling / flat (±0.25%) + score breakdown."""
++    symbol = _BREADTH_SYMBOLS.get(index)
++    if not symbol:
++        return {"available": False,
++                "reason": "SENSEX ke stocks ka breadth NSE feed me nahi hota."}
++    def load():
++        try:
++            return dp._nse_json("/api/equity-stockIndices", {"index": symbol})
++        except Exception as exc:  # noqa: BLE001
++            return {"__error__": str(exc), "data": []}
++
++    try:
++        payload = dp._cached_payload("breadth:" + symbol, load, ttl=60)
++    except Exception as exc:  # noqa: BLE001
++        return {"available": False, "reason": str(exc) or "NSE breadth feed fail hui."}
++    if payload.get("__error__"):
++        return {"available": False,
++                "reason": "NSE breadth feed nahi mili (%s)." % str(payload["__error__"])[:80]}
++
++    stocks = []
++    for item in payload.get("data", []) or []:
++        if (item.get("priority") or 0) == 0 or item.get("symbol") == symbol:
++            continue
++        try:
++            change = float(item.get("pChange") or 0)
++        except (TypeError, ValueError):
++            continue
++        stocks.append({
++            "symbol": item.get("symbol"),
++            "change": round(change, 2),
++            "last": round(float(item.get("lastPrice") or 0), 2),
++        })
++    if not stocks:
++        return {"available": False, "reason": "NSE ne breadth ke liye stocks nahi bheje."}
++
++    rising = [row for row in stocks if row["change"] > BREADTH_FLAT_BAND]
++    falling = [row for row in stocks if row["change"] < -BREADTH_FLAT_BAND]
++    flat = [row for row in stocks if abs(row["change"]) <= BREADTH_FLAT_BAND]
++    total = len(stocks)
++    verdict = ("BULLISH" if len(rising) > len(falling) else
++               "BEARISH" if len(falling) > len(rising) else "NEUTRAL")
++    return {
++        "available": True,
++        "index": symbol,
++        "total": total,
++        "rising": len(rising),
++        "falling": len(falling),
++        "flat": len(flat),
++        "bullish_pct": round(100 * len(rising) / total),
++        "verdict": verdict,
++        "band": BREADTH_FLAT_BAND,
++        "stocks": sorted(stocks, key=lambda row: -row["change"]),
++        "source": "NSE equity-stockIndices",
++        "as_of": _now_ist().strftime("%d %b %H:%M"),
++    }
++
++
++def _strike_bands(snapshot: dict, strikes: list[float], spot: float,
++                  count: int = 3) -> dict:
++    """Image ke R1-R3 / S1-S3 badges + "x to the ceiling · y to the floor"."""
++    above = sorted([value for value in strikes if value >= spot],
++                   key=lambda value: -snapshot["strikes"][value]["call_oi"])
++    below = sorted([value for value in strikes if value <= spot],
++                   key=lambda value: -snapshot["strikes"][value]["put_oi"])
++    resistance = [{"label": "R" + str(position + 1), "strike": int(strike),
++                   "oi": round(snapshot["strikes"][strike]["call_oi"])}
++                  for position, strike in enumerate(above[:count])]
++    support = [{"label": "S" + str(position + 1), "strike": int(strike),
++                "oi": round(snapshot["strikes"][strike]["put_oi"])}
++               for position, strike in enumerate(below[:count])]
++    ceiling = round(resistance[0]["strike"] - spot, 2) if resistance else None
++    floor = round(spot - support[0]["strike"], 2) if support else None
++    return {
++        "resistance": resistance,
++        "support": support,
++        "ceiling_points": ceiling,
++        "floor_points": floor,
++        "note": (("%s to the ceiling · %s to the floor" % (ceiling, floor))
++                 if ceiling is not None and floor is not None else None),
++    }
 +
 +
 +# --------------------------------------------------------------------------- #
@@ -2625,6 +3218,10 @@ index 0000000..fa12b3b
 +            "put_vol": round(row.get("put_vol", 0.0)),
 +            "call_chg": round(call_chg),
 +            "put_chg": round(put_chg),
++            "call_iv": row.get("call_iv", 0.0),
++            "put_iv": row.get("put_iv", 0.0),
++            "pcr": round(row.get("put_oi", 0) / row.get("call_oi", 1), 2)
++                   if row.get("call_oi") else 0.0,
 +            "verdict": verdict(call_chg, put_chg)["side"],
 +            "atm": strike == anchor,
 +        })
@@ -2712,6 +3309,24 @@ index 0000000..fa12b3b
 +        "nearest_100": nearest_100,
 +        "nearest_gann": nearest_gann,
 +    }
++
++
++def _bias_hold(rows: list[dict], bucket_minutes: int) -> dict:
++    """Image 1 ka "Held for 43h 42m" — bias kitne buckets se same direction me hai."""
++    if not rows:
++        return {"held_buckets": 0, "held_for": None, "bias": None}
++    def sign(row):
++        return 1 if row["difference"] > 0 else -1 if row["difference"] < 0 else 0
++    latest = sign(rows[-1])
++    count = 0
++    for row in reversed(rows):
++        if sign(row) != latest:
++            break
++        count += 1
++    minutes = count * bucket_minutes
++    held = ("%dh %02dm" % (minutes // 60, minutes % 60)) if minutes >= 60 else ("%dm" % minutes)
++    return {"held_buckets": count, "held_for": held,
++            "bias": "BULLISH" if latest > 0 else "BEARISH" if latest < 0 else "FLAT"}
 +
 +
 +def _session_info(now: datetime | None = None) -> dict:
@@ -2979,6 +3594,12 @@ index 0000000..fa12b3b
 +            "delta": round(info["delta"]),
 +            "verdict": info["text"],
 +            "side": info["side"],
++            "call_iv": row.get("call_iv", 0.0),
++            "put_iv": row.get("put_iv", 0.0),
++            "call_oi": round(row.get("call_oi", 0)),
++            "put_oi": round(row.get("put_oi", 0)),
++            "pcr": round(row.get("put_oi", 0) / row.get("call_oi", 1), 2)
++                   if row.get("call_oi") else 0.0,
 +        })
 +    totals = {
 +        "call_chg": sum(row["call_chg"] for row in three_rows),
@@ -3029,6 +3650,9 @@ index 0000000..fa12b3b
 +            "latest": last_row,
 +        },
 +        "levels": levels,
++        "bands": _strike_bands(snapshot, strikes, spot),
++        "breadth": market_breadth(index),
++        "index_strip": index_strip(),
 +        "setup": {
 +            "headline": trade_plan["headline"],
 +            "passed": trade_plan["passed"],
@@ -3037,6 +3661,7 @@ index 0000000..fa12b3b
 +                       "detail": item["detail"]} for item in trade_plan["checks"]],
 +        },
 +        "trade_plan": trade_plan,
++        "market_structure": _bias_hold(intraday, bucket_minutes),
 +        "session": session,
 +        "window_centered": window_centered,
 +        "market": market,
@@ -3302,10 +3927,10 @@ index 0000000..49da422
 +         text_color = prevLowColor)
 diff --git a/test_oi_structure.py b/test_oi_structure.py
 new file mode 100644
-index 0000000..35e090f
+index 0000000..92c0ffd
 --- /dev/null
 +++ b/test_oi_structure.py
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,438 @@
 +"""OI Structure engine ke unit tests (koi network call nahi)."""
 +
 +import json
@@ -3315,6 +3940,7 @@ index 0000000..35e090f
 +from pathlib import Path
 +from unittest.mock import patch
 +
++import dataparser as dp
 +import oi_structure as oi
 +
 +IST = timezone(timedelta(hours=5, minutes=30))
@@ -3603,6 +4229,80 @@ index 0000000..35e090f
 +    self.assertTrue(morning["warmup"])
 +
 +
++FAKE_BREADTH = {
++    "data": [
++        {"symbol": "NIFTY 50", "priority": 0, "pChange": 0.5, "lastPrice": 25_787.0},
++        {"symbol": "AAA", "priority": 1, "pChange": 2.5, "lastPrice": 100.0},
++        {"symbol": "BBB", "priority": 1, "pChange": 1.1, "lastPrice": 200.0},
++        {"symbol": "CCC", "priority": 1, "pChange": 0.1, "lastPrice": 300.0},
++        {"symbol": "DDD", "priority": 1, "pChange": -0.05, "lastPrice": 400.0},
++        {"symbol": "EEE", "priority": 1, "pChange": -1.4, "lastPrice": 500.0},
++    ]
++}
++
++
++class BreadthTest(unittest.TestCase):
++
++  def test_counts_and_verdict(self):
++    with patch.object(dp, "_nse_json", lambda path, params=None: FAKE_BREADTH):
++      oi.dp._payload_cache.clear()
++      breadth = oi.market_breadth("NIFTY")
++    self.assertTrue(breadth["available"])
++    self.assertEqual(breadth["total"], 5)          # index row chhod di
++    self.assertEqual(breadth["rising"], 2)         # > +0.25%
++    self.assertEqual(breadth["falling"], 1)        # < -0.25%
++    self.assertEqual(breadth["flat"], 2)           # ±0.25% ke andar
++    self.assertEqual(breadth["verdict"], "BULLISH")
++    self.assertEqual(breadth["stocks"][0]["symbol"], "AAA")
++
++  def test_sensex_unavailable(self):
++    self.assertFalse(oi.market_breadth("SENSEX")["available"])
++
++  def test_index_strip(self):
++    fake = {"data": [
++        {"index": "NIFTY 50", "last": 25_787.4, "variation": 128.4, "percentChange": 0.5},
++        {"index": "NIFTY BANK", "last": 63_571.35, "variation": -510.4, "percentChange": -0.8},
++        {"index": "NIFTY IT", "last": 1.0, "variation": 0.0, "percentChange": 0.0},
++    ]}
++    with patch.object(dp, "_nse_json", lambda path, params=None: fake):
++      oi.dp._payload_cache.clear()
++      strip = oi.index_strip()
++    self.assertEqual([row["name"] for row in strip], ["NIFTY 50", "NIFTY BANK"])
++    self.assertEqual(strip[1]["percent"], -0.8)
++
++
++class BandTest(unittest.TestCase):
++
++  def test_bands_and_ceiling_floor(self):
++    snapshot = _snapshot(25_787.0, BASE_ROWS)
++    strikes = sorted(snapshot["strikes"])
++    bands = oi._strike_bands(snapshot, strikes, 25_787.0)
++    self.assertEqual(bands["resistance"][0]["label"], "R1")
++    self.assertGreaterEqual(bands["resistance"][0]["strike"], 25_787.0)
++    self.assertLessEqual(bands["support"][0]["strike"], 25_787.0)
++    self.assertIn("ceiling", bands["note"])
++    # R1 = sabse zyada call OI wali strike spot ke upar (25,900 -> 40L)
++    self.assertEqual(bands["resistance"][0]["strike"], 25_900)
++
++
++class BiasHoldTest(unittest.TestCase):
++
++  def test_held_for_counts_same_bias(self):
++    rows = [
++        {"difference": -100},
++        {"difference": 500},
++        {"difference": 900},
++        {"difference": 1_200},
++    ]
++    hold = oi._bias_hold(rows, 3)
++    self.assertEqual(hold["held_buckets"], 3)
++    self.assertEqual(hold["bias"], "BULLISH")
++    self.assertEqual(hold["held_for"], "9m")
++
++  def test_empty(self):
++    self.assertIsNone(oi._bias_hold([], 3)["held_for"])
++
++
 +class LevelsTest(unittest.TestCase):
 +
 +  def test_hundred_levels_bracket_price(self):
@@ -3642,6 +4342,8 @@ index 0000000..35e090f
 +        "day_high": 25_850.0, "day_low": 25_700.0, "prev_close": 25_760.0, "open": 25_765.0,
 +    }).start()
 +    patch.object(oi, "SAMPLER_ENABLED", False).start()
++    patch.object(oi, "market_breadth", lambda index: {"available": False, "reason": "test"}).start()
++    patch.object(oi, "index_strip", lambda: []).start()
 +
 +  def test_payload_keys(self):
 +    payload = oi.structure("NIFTY")

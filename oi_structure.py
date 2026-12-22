@@ -132,26 +132,54 @@ def _strike_step(strikes: list[float]) -> float:
     return float(diffs[len(diffs) // 2])
 
 
+def _iv_map(json_obj: dict) -> dict:
+    """Strike -> (call IV, put IV) — image ka "IV/A" column ke liye."""
+    ivs = {}
+    for row in (json_obj.get("records", {}) or {}).get("data", []) or []:
+        try:
+            strike = float(row.get("strikePrice"))
+        except (TypeError, ValueError):
+            continue
+        call = row.get("CE") or {}
+        put = row.get("PE") or {}
+        try:
+            call_iv = round(float(call.get("impliedVolatility") or 0), 2)
+        except (TypeError, ValueError):
+            call_iv = 0.0
+        try:
+            put_iv = round(float(put.get("impliedVolatility") or 0), 2)
+        except (TypeError, ValueError):
+            put_iv = 0.0
+        ivs[strike] = (call_iv, put_iv)
+    return ivs
+
+
 def _latest_snapshot(index: str) -> dict:
     json_obj, source = dp._provider_option_chain_json(index)
     df = dp.raw_to_dataframe(json_obj)
     underlying = dp._underlying_value(json_obj, index)
+    ivs = _iv_map(json_obj)
 
     rows = {}
-    for record in df.itertuples(index=False):
+    for record in df.to_dict("records"):
         try:
-            strike = float(record.STRIKE)
-        except (TypeError, ValueError):
+            strike = float(record["STRIKE"])
+        except (KeyError, TypeError, ValueError):
             continue
+        call_iv, put_iv = ivs.get(strike, (0.0, 0.0))
         rows[strike] = {
-            "call_oi": float(record.openInterest_c),
-            "put_oi": float(record.openInterest_p),
-            "call_chg": float(record.CHNG_OI_c),
-            "put_chg": float(record.CHNG_OI_p),
-            "call_vol": float(record.VOLUME_c),
-            "put_vol": float(record.VOLUME_p),
-            "call_ltp": float(record.LTP_c),
-            "put_ltp": float(record.LTP_p),
+            "call_oi": float(record.get("openInterest_c") or 0),
+            "put_oi": float(record.get("openInterest_p") or 0),
+            "call_chg": float(record.get("CHNG_OI_c") or 0),
+            "put_chg": float(record.get("CHNG_OI_p") or 0),
+            "call_vol": float(record.get("VOLUME_c") or 0),
+            "put_vol": float(record.get("VOLUME_p") or 0),
+            "call_ltp": float(record.get("LTP_c") or 0),
+            "put_ltp": float(record.get("LTP_p") or 0),
+            "call_iv": call_iv,
+            "put_iv": put_iv,
+            "call_pct": float(record.get("%_c") or 0),
+            "put_pct": float(record.get("%_p") or 0),
         }
     if not rows:
         raise dp.DataProviderError("The provider returned no usable option-chain rows.")
@@ -301,6 +329,130 @@ def ensure_sampler() -> None:
         _sampler_stop.clear()
         _sampler = Thread(target=_sample_loop, name="loca-oi-sampler", daemon=True)
         _sampler.start()
+
+
+# --------------------------------------------------------------------------- #
+# index strip + stock breadth (image ka N Structure / THREE-STRIKE header)
+# --------------------------------------------------------------------------- #
+BREADTH_FLAT_BAND = 0.25          # image: "within ±0.25% of yesterday's close"
+_BREADTH_SYMBOLS = {
+    "NIFTY": "NIFTY 50",
+    "BANKNIFTY": "NIFTY BANK",
+    "FINNIFTY": "NIFTY FIN SERVICE",
+}
+
+
+def index_strip() -> list[dict]:
+    """INDICES table: NIFTY 50 / NIFTY BANK — last, change, %."""
+    def load():
+        try:
+            return dp._nse_json("/api/allIndices")
+        except Exception:  # noqa: BLE001 - failure bhi cache ho, request na atke
+            return {"__error__": True, "data": []}
+
+    try:
+        payload = dp._cached_payload("all-indices", load)
+    except Exception:  # noqa: BLE001
+        return []
+    wanted = ("NIFTY 50", "NIFTY BANK")
+    strip = []
+    for item in payload.get("data", []) or []:
+        name = item.get("index")
+        if name not in wanted:
+            continue
+        try:
+            strip.append({
+                "name": name,
+                "last": round(float(item["last"]), 2),
+                "change": round(float(item.get("variation") or 0), 2),
+                "percent": round(float(item.get("percentChange") or 0), 2),
+            })
+        except (KeyError, TypeError, ValueError):
+            continue
+    return strip
+
+
+def market_breadth(index: str) -> dict:
+    """50 stocks ka breadth: rising / falling / flat (±0.25%) + score breakdown."""
+    symbol = _BREADTH_SYMBOLS.get(index)
+    if not symbol:
+        return {"available": False,
+                "reason": "SENSEX ke stocks ka breadth NSE feed me nahi hota."}
+    def load():
+        try:
+            return dp._nse_json("/api/equity-stockIndices", {"index": symbol})
+        except Exception as exc:  # noqa: BLE001
+            return {"__error__": str(exc), "data": []}
+
+    try:
+        payload = dp._cached_payload("breadth:" + symbol, load, ttl=60)
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc) or "NSE breadth feed fail hui."}
+    if payload.get("__error__"):
+        return {"available": False,
+                "reason": "NSE breadth feed nahi mili (%s)." % str(payload["__error__"])[:80]}
+
+    stocks = []
+    for item in payload.get("data", []) or []:
+        if (item.get("priority") or 0) == 0 or item.get("symbol") == symbol:
+            continue
+        try:
+            change = float(item.get("pChange") or 0)
+        except (TypeError, ValueError):
+            continue
+        stocks.append({
+            "symbol": item.get("symbol"),
+            "change": round(change, 2),
+            "last": round(float(item.get("lastPrice") or 0), 2),
+        })
+    if not stocks:
+        return {"available": False, "reason": "NSE ne breadth ke liye stocks nahi bheje."}
+
+    rising = [row for row in stocks if row["change"] > BREADTH_FLAT_BAND]
+    falling = [row for row in stocks if row["change"] < -BREADTH_FLAT_BAND]
+    flat = [row for row in stocks if abs(row["change"]) <= BREADTH_FLAT_BAND]
+    total = len(stocks)
+    verdict = ("BULLISH" if len(rising) > len(falling) else
+               "BEARISH" if len(falling) > len(rising) else "NEUTRAL")
+    return {
+        "available": True,
+        "index": symbol,
+        "total": total,
+        "rising": len(rising),
+        "falling": len(falling),
+        "flat": len(flat),
+        "bullish_pct": round(100 * len(rising) / total),
+        "verdict": verdict,
+        "band": BREADTH_FLAT_BAND,
+        "stocks": sorted(stocks, key=lambda row: -row["change"]),
+        "source": "NSE equity-stockIndices",
+        "as_of": _now_ist().strftime("%d %b %H:%M"),
+    }
+
+
+def _strike_bands(snapshot: dict, strikes: list[float], spot: float,
+                  count: int = 3) -> dict:
+    """Image ke R1-R3 / S1-S3 badges + "x to the ceiling · y to the floor"."""
+    above = sorted([value for value in strikes if value >= spot],
+                   key=lambda value: -snapshot["strikes"][value]["call_oi"])
+    below = sorted([value for value in strikes if value <= spot],
+                   key=lambda value: -snapshot["strikes"][value]["put_oi"])
+    resistance = [{"label": "R" + str(position + 1), "strike": int(strike),
+                   "oi": round(snapshot["strikes"][strike]["call_oi"])}
+                  for position, strike in enumerate(above[:count])]
+    support = [{"label": "S" + str(position + 1), "strike": int(strike),
+                "oi": round(snapshot["strikes"][strike]["put_oi"])}
+               for position, strike in enumerate(below[:count])]
+    ceiling = round(resistance[0]["strike"] - spot, 2) if resistance else None
+    floor = round(spot - support[0]["strike"], 2) if support else None
+    return {
+        "resistance": resistance,
+        "support": support,
+        "ceiling_points": ceiling,
+        "floor_points": floor,
+        "note": (("%s to the ceiling · %s to the floor" % (ceiling, floor))
+                 if ceiling is not None and floor is not None else None),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -466,6 +618,10 @@ def _strike_ladder(snapshot: dict, strikes: list[float], spot: float,
             "put_vol": round(row.get("put_vol", 0.0)),
             "call_chg": round(call_chg),
             "put_chg": round(put_chg),
+            "call_iv": row.get("call_iv", 0.0),
+            "put_iv": row.get("put_iv", 0.0),
+            "pcr": round(row.get("put_oi", 0) / row.get("call_oi", 1), 2)
+                   if row.get("call_oi") else 0.0,
             "verdict": verdict(call_chg, put_chg)["side"],
             "atm": strike == anchor,
         })
@@ -553,6 +709,24 @@ def _levels_payload(spot: float, meta: dict) -> dict:
         "nearest_100": nearest_100,
         "nearest_gann": nearest_gann,
     }
+
+
+def _bias_hold(rows: list[dict], bucket_minutes: int) -> dict:
+    """Image 1 ka "Held for 43h 42m" — bias kitne buckets se same direction me hai."""
+    if not rows:
+        return {"held_buckets": 0, "held_for": None, "bias": None}
+    def sign(row):
+        return 1 if row["difference"] > 0 else -1 if row["difference"] < 0 else 0
+    latest = sign(rows[-1])
+    count = 0
+    for row in reversed(rows):
+        if sign(row) != latest:
+            break
+        count += 1
+    minutes = count * bucket_minutes
+    held = ("%dh %02dm" % (minutes // 60, minutes % 60)) if minutes >= 60 else ("%dm" % minutes)
+    return {"held_buckets": count, "held_for": held,
+            "bias": "BULLISH" if latest > 0 else "BEARISH" if latest < 0 else "FLAT"}
 
 
 def _session_info(now: datetime | None = None) -> dict:
@@ -820,6 +994,12 @@ def structure(index: str, center: float | None = None, bucket_minutes: int = 3,
             "delta": round(info["delta"]),
             "verdict": info["text"],
             "side": info["side"],
+            "call_iv": row.get("call_iv", 0.0),
+            "put_iv": row.get("put_iv", 0.0),
+            "call_oi": round(row.get("call_oi", 0)),
+            "put_oi": round(row.get("put_oi", 0)),
+            "pcr": round(row.get("put_oi", 0) / row.get("call_oi", 1), 2)
+                   if row.get("call_oi") else 0.0,
         })
     totals = {
         "call_chg": sum(row["call_chg"] for row in three_rows),
@@ -870,6 +1050,9 @@ def structure(index: str, center: float | None = None, bucket_minutes: int = 3,
             "latest": last_row,
         },
         "levels": levels,
+        "bands": _strike_bands(snapshot, strikes, spot),
+        "breadth": market_breadth(index),
+        "index_strip": index_strip(),
         "setup": {
             "headline": trade_plan["headline"],
             "passed": trade_plan["passed"],
@@ -878,6 +1061,7 @@ def structure(index: str, center: float | None = None, bucket_minutes: int = 3,
                        "detail": item["detail"]} for item in trade_plan["checks"]],
         },
         "trade_plan": trade_plan,
+        "market_structure": _bias_hold(intraday, bucket_minutes),
         "session": session,
         "window_centered": window_centered,
         "market": market,
