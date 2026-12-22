@@ -1,0 +1,883 @@
+{# OI Structure tab — video 1 (1:05:05) + video 2 (41:38) ke rules ke hisaab se:
+   chhat/farsh (call/put writer), difference = scorecard, change in difference =
+   ek over (3 min) ka score, dot ball / 1 run x3 / 4 runs x2 / 6 runs x1,
+   trade sirf 100-level par, retracement 15-50, SL 25, Gann trailing, sideways exit. #}
+<style>
+    #app-tabs {
+        display: flex;
+        gap: 6px;
+        padding: 8px 12px 0;
+        max-width: 1500px;
+        margin: 0 auto;
+        flex-wrap: wrap;
+    }
+
+    .app-tab {
+        padding: 8px 16px;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+        border-bottom: none;
+        border-radius: 8px 8px 0 0;
+        background: rgba(0, 0, 0, 0.18);
+        color: #eaf7f6;
+        font-size: 0.95rem;
+        font-weight: 700;
+        cursor: pointer;
+    }
+
+    .app-tab.active {
+        background: #0f1420;
+        border-color: #6c5ce7;
+        color: #fff;
+        box-shadow: inset 0 3px 0 #6c5ce7;
+    }
+
+    #oi-structure {
+        --oi-bg: #0f1420;
+        --oi-panel: #171d2b;
+        --oi-panel2: #1d2536;
+        --oi-line: #2a3348;
+        --oi-text: #e6ecf5;
+        --oi-muted: #93a1bb;
+        --oi-purple: #6c5ce7;
+        --oi-green: #2ecc71;
+        --oi-red: #e74c3c;
+        --oi-amber: #f5a623;
+        background: var(--oi-bg);
+        color: var(--oi-text);
+        border: 1px solid var(--oi-line);
+        border-radius: 0 8px 8px 8px;
+        padding: 14px;
+        max-width: 1500px;
+        margin: 0 auto 24px;
+        font-family: "Segoe UI", Roboto, system-ui, sans-serif;
+        font-size: 0.85rem;
+    }
+
+    #oi-structure * { box-sizing: border-box; }
+
+    .oi-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin-bottom: 12px;
+    }
+
+    .oi-chip {
+        padding: 6px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--oi-line);
+        background: var(--oi-panel2);
+        color: var(--oi-text);
+        font-weight: 700;
+        cursor: pointer;
+    }
+
+    .oi-chip.active {
+        border-color: var(--oi-purple);
+        background: rgba(108, 92, 231, 0.25);
+    }
+
+    .oi-bar select,
+    .oi-bar input {
+        padding: 5px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--oi-line);
+        background: var(--oi-panel2);
+        color: var(--oi-text);
+        font-weight: 600;
+    }
+
+    .oi-bar label {
+        color: var(--oi-muted);
+        font-size: 0.78rem;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+    }
+
+    .oi-status {
+        margin-left: auto;
+        text-align: right;
+        font-size: 0.78rem;
+        color: var(--oi-muted);
+        line-height: 1.35;
+    }
+
+    .oi-status b { color: var(--oi-amber); }
+
+    .oi-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        gap: 12px;
+        margin-bottom: 12px;
+    }
+
+    .oi-card {
+        background: var(--oi-panel);
+        border: 1px solid var(--oi-line);
+        border-radius: 8px;
+        padding: 10px 12px;
+    }
+
+    .oi-card h3 {
+        margin: 0 0 8px;
+        font-size: 0.76rem;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--oi-muted);
+        font-weight: 700;
+    }
+
+    .oi-spot {
+        font-size: 1.9rem;
+        font-weight: 800;
+        line-height: 1.1;
+    }
+
+    .oi-kv {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 3px 10px;
+        font-size: 0.82rem;
+    }
+
+    .oi-kv span:nth-child(odd) { color: var(--oi-muted); }
+    .oi-kv span:nth-child(even) { text-align: right; font-weight: 700; }
+
+    table.oi-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-variant-numeric: tabular-nums;
+    }
+
+    table.oi-table th,
+    table.oi-table td {
+        padding: 4px 6px;
+        border: 1px solid var(--oi-line);
+        text-align: right;
+        white-space: nowrap;
+    }
+
+    table.oi-table th {
+        background: var(--oi-panel2);
+        color: var(--oi-muted);
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+    }
+
+    table.oi-table td.call { background: rgba(231, 76, 60, 0.13); }
+    table.oi-table td.put { background: rgba(46, 204, 113, 0.13); }
+    table.oi-table th.call { color: #ff9f95; }
+    table.oi-table th.put { color: #7ce6a4; }
+
+    table.oi-table tr.oi-total td {
+        font-weight: 800;
+        background: rgba(108, 92, 231, 0.15);
+    }
+
+    .oi-wrap { overflow-x: auto; }
+
+    .oi-badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 20px;
+        font-size: 0.72rem;
+        font-weight: 800;
+        white-space: nowrap;
+    }
+
+    .oi-support { background: rgba(46, 204, 113, 0.22); color: #7ce6a4; }
+    .oi-resistance { background: rgba(231, 76, 60, 0.22); color: #ff9f95; }
+    .oi-neutral { background: rgba(147, 161, 187, 0.2); color: #c7d2e5; }
+    .oi-atm td { box-shadow: inset 2px 0 0 var(--oi-amber); }
+
+    .oi-pos { color: #7ce6a4; }
+    .oi-neg { color: #ff9f95; }
+
+    .oi-run {
+        font-weight: 800;
+        border-radius: 4px;
+        padding: 1px 6px;
+    }
+
+    .oi-run-dot { background: rgba(147, 161, 187, 0.2); color: #c7d2e5; }
+    .oi-run-one { background: rgba(52, 152, 219, 0.25); color: #7fc4f2; }
+    .oi-run-four { background: rgba(245, 166, 35, 0.25); color: #ffc466; }
+    .oi-run-six { background: rgba(46, 204, 113, 0.28); color: #7ce6a4; }
+    .oi-run-ready { outline: 1px solid #7ce6a4; }
+
+    .oi-heat-pos-1 { background: rgba(46, 204, 113, 0.10); }
+    .oi-heat-pos-2 { background: rgba(46, 204, 113, 0.22); }
+    .oi-heat-pos-3 { background: rgba(46, 204, 113, 0.38); }
+    .oi-heat-neg-1 { background: rgba(231, 76, 60, 0.10); }
+    .oi-heat-neg-2 { background: rgba(231, 76, 60, 0.22); }
+    .oi-heat-neg-3 { background: rgba(231, 76, 60, 0.38); }
+
+    .oi-check {
+        display: grid;
+        grid-template-columns: 18px 1fr;
+        gap: 4px 8px;
+        font-size: 0.8rem;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    .oi-check li { display: contents; }
+
+    .oi-check .mark {
+        font-weight: 800;
+        text-align: center;
+    }
+
+    .oi-check .ok .mark { color: var(--oi-green); }
+    .oi-check .warn .mark { color: var(--oi-amber); }
+    .oi-check .fail .mark { color: var(--oi-red); }
+
+    .oi-note {
+        color: var(--oi-muted);
+        font-size: 0.75rem;
+        margin-top: 6px;
+        line-height: 1.4;
+    }
+
+    .oi-legend {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        font-size: 0.72rem;
+        color: var(--oi-muted);
+        margin-top: 6px;
+    }
+
+    .oi-error {
+        color: #ff9f95;
+        background: rgba(231, 76, 60, 0.12);
+        border: 1px solid rgba(231, 76, 60, 0.4);
+        border-radius: 6px;
+        padding: 8px 10px;
+        margin-bottom: 10px;
+        font-size: 0.82rem;
+    }
+
+    .oi-plan-direction {
+        font-size: 1.05rem;
+        font-weight: 800;
+        margin: 6px 0 4px;
+    }
+
+    .oi-plan-row {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 3px 10px;
+        font-size: 0.82rem;
+    }
+
+    .oi-plan-row span:nth-child(odd) { color: var(--oi-muted); }
+    .oi-plan-row span:nth-child(even) { font-weight: 700; text-align: right; }
+
+    .oi-exits {
+        margin: 6px 0 0;
+        padding-left: 16px;
+        font-size: 0.78rem;
+        color: #ffc466;
+    }
+
+    .oi-exits li { margin-bottom: 2px; }
+</style>
+
+<section id="oi-structure">
+    <div class="oi-bar">
+        <button class="oi-chip active" data-oi-index="NIFTY" type="button">NIFTY</button>
+        <button class="oi-chip" data-oi-index="BANKNIFTY" type="button">BANKNIFTY</button>
+        <button class="oi-chip" data-oi-index="FINNIFTY" type="button">FINNIFTY</button>
+        <button class="oi-chip" data-oi-index="SENSEX" type="button">SENSEX</button>
+
+        <label>Bucket / over
+            <select id="oi-bucket">
+                <option value="1">1 min</option>
+                <option value="2">2 min</option>
+                <option value="3" selected>3 min (video)</option>
+                <option value="5">5 min</option>
+                <option value="10">10 min</option>
+            </select>
+        </label>
+        <label>Three strikes
+            <select id="oi-center"><option value="">ATM</option></select>
+        </label>
+        <label>Numbers
+            <select id="oi-numbers">
+                <option value="lakh" selected>Lakh / Crore</option>
+                <option value="full">Full digits</option>
+            </select>
+        </label>
+        <label>Practice date
+            <input id="oi-date" type="date" />
+        </label>
+        <label>Time
+            <input id="oi-time" type="time" />
+        </label>
+        <button class="oi-chip" id="oi-reload" type="button">Refresh</button>
+        <button class="oi-chip" id="oi-live" type="button">Back to live</button>
+
+        <div class="oi-status" id="oi-status">Loading OI structure…</div>
+    </div>
+
+    <div id="oi-error" class="oi-error" hidden></div>
+
+    <div class="oi-grid">
+        <div class="oi-card">
+            <h3 id="oi-index-title">NIFTY spot</h3>
+            <div class="oi-spot" id="oi-spot">—</div>
+            <div class="oi-kv" id="oi-spot-kv"></div>
+        </div>
+
+        <div class="oi-card">
+            <h3>Key levels (OI based)</h3>
+            <div class="oi-kv" id="oi-keylevels"></div>
+            <div class="oi-note">
+                Chhat (छत) = call writers = resistance = red.
+                Farsh (फर्श) = put writers = support = green.
+            </div>
+        </div>
+
+        <div class="oi-card">
+            <h3>Trade plan (video 1 rules)</h3>
+            <div id="oi-plan-head" class="oi-badge oi-neutral">—</div>
+            <div class="oi-plan-direction" id="oi-plan-direction">—</div>
+            <div class="oi-note" id="oi-plan-reason" style="margin-top:0;"></div>
+            <div class="oi-plan-row" id="oi-plan-kv" style="margin-top:8px;"></div>
+            <ul class="oi-exits" id="oi-plan-exits"></ul>
+        </div>
+    </div>
+
+    <div class="oi-card" style="margin-bottom:12px;">
+        <h3>Checklist — candle + data match, level, confirmation</h3>
+        <ul class="oi-check" id="oi-setup"></ul>
+    </div>
+
+    <div class="oi-card" style="margin-bottom:12px;">
+        <h3>Three strike range — verdict</h3>
+        <div class="oi-wrap">
+            <table class="oi-table" id="oi-three">
+                <thead>
+                    <tr>
+                        <th>Strike</th>
+                        <th class="call">Call OI chg (chhat)</th>
+                        <th class="put">Put OI chg (farsh)</th>
+                        <th>Difference</th>
+                        <th>Verdict</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
+        <div class="oi-note" id="oi-three-note">
+            Difference = Put OI change − Call OI change (scorecard: kaun kitne "runs" aage).
+            Positive → farsh aage (bullish), negative → chhat aage (bearish).
+        </div>
+    </div>
+
+    <div class="oi-card" style="margin-bottom:12px;">
+        <h3>Change in OI — intraday (har bucket = ek over)</h3>
+        <div class="oi-wrap">
+            <table class="oi-table" id="oi-intraday">
+                <thead></thead>
+                <tbody></tbody>
+            </table>
+        </div>
+        <div class="oi-legend">
+            <span class="oi-run oi-run-dot">dot ball &lt; 1L → skip</span>
+            <span class="oi-run oi-run-one">1 run 1–5L, 3 baar</span>
+            <span class="oi-run oi-run-four">4 runs 5–15L, 2 baar</span>
+            <span class="oi-run oi-run-six">6 runs &gt; 15L, 1 baar</span>
+            <span>Runs = change in difference ka score (same colour, lagatar).</span>
+        </div>
+    </div>
+
+    <div class="oi-grid">
+        <div class="oi-card">
+            <h3>Strike ladder</h3>
+            <div class="oi-wrap">
+                <table class="oi-table" id="oi-ladder">
+                    <thead>
+                        <tr>
+                            <th>SP</th>
+                            <th class="call">Call chg</th>
+                            <th class="put">Put chg</th>
+                            <th>Net OI chg</th>
+                            <th>Net OI</th>
+                            <th class="call">Call vol</th>
+                            <th class="put">Put vol</th>
+                            <th>Verdict</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="oi-card">
+            <h3>Chart levels (Pine: RSLEVEL – Gann Levels)</h3>
+            <div class="oi-kv" id="oi-levels-kv"></div>
+            <div class="oi-wrap" style="max-height:320px; overflow-y:auto; margin-top:8px;">
+                <table class="oi-table" id="oi-levels">
+                    <thead>
+                        <tr><th>Level</th><th>Type</th><th>Gap (pts)</th></tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+            <div class="oi-note">
+                Trade sirf 100-interval level par (beech me nahi). Trail Gann levels par —
+                chart par bhi yahi formula: (√price ± n·0.25)², 5 par round.
+            </div>
+        </div>
+    </div>
+</section>
+
+<script>
+    (function () {
+        "use strict";
+
+        var state = {
+            index: "NIFTY",
+            bucket: "3",
+            center: "",
+            numbers: "lakh",
+            date: "",
+            time: "",
+            request: null,
+            timer: null,
+            began: false
+        };
+
+        function fmt(value) {
+            if (value === null || value === undefined || value === "") {
+                return "—";
+            }
+            return Number(value).toLocaleString("en-IN");
+        }
+
+        // Video: numbers lakh/crore me padho (260 = 2 crore 60 lakh).
+        function money(value) {
+            if (value === null || value === undefined || value === "") {
+                return "—";
+            }
+            var number = Number(value) || 0;
+            if (state.numbers === "full") {
+                return number.toLocaleString("en-IN");
+            }
+            var magnitude = Math.abs(number);
+            if (magnitude >= 10000000) {
+                return (number / 10000000).toFixed(2) + " Cr";
+            }
+            if (magnitude >= 100000) {
+                return (number / 100000).toFixed(magnitude >= 1000000 ? 0 : 1) + " L";
+            }
+            return number.toLocaleString("en-IN");
+        }
+
+        function signedMoney(value) {
+            var number = Number(value) || 0;
+            var cls = number > 0 ? "oi-pos" : number < 0 ? "oi-neg" : "";
+            return '<span class="' + cls + '">' + money(number) + "</span>";
+        }
+
+        function heatClass(value) {
+            var magnitude = Math.abs(Number(value) || 0);
+            var steps = magnitude >= 1500000 ? 3 : magnitude >= 500000 ? 2 : magnitude >= 100000 ? 1 : 0;
+            if (!steps) {
+                return "";
+            }
+            return "oi-heat-" + (value > 0 ? "pos-" : "neg-") + steps;
+        }
+
+        function runBadge(row) {
+            var extra = "";
+            if (row.runs_level === "dot") {
+                extra = "";
+            } else if (row.confirmed) {
+                extra = " ✓";
+            } else if (row.confirm_need > 1) {
+                extra = " " + row.confirm_count + "/" + row.confirm_need;
+            }
+            var cls = "oi-run oi-run-" + row.runs_level + (row.confirmed ? " oi-run-ready" : "");
+            return '<span class="' + cls + '">' + row.runs_label + extra + "</span>";
+        }
+
+        function badge(side, text) {
+            return '<span class="oi-badge oi-' + (side === "support" ? "support" :
+                side === "resistance" ? "resistance" : "neutral") + '">' + text + "</span>";
+        }
+
+        function renderSpot(payload) {
+            document.getElementById("oi-index-title").textContent = payload.index + " spot";
+            document.getElementById("oi-spot").textContent = fmt(payload.spot);
+            var rows = [
+                ["ATM", fmt(payload.atm)],
+                ["Day high", fmt(payload.day_high)],
+                ["Day low", fmt(payload.day_low)],
+                ["Prev close", fmt(payload.prev_close)],
+                ["PCR (OI)", payload.key_levels.pcr],
+                ["Expiry", payload.expiry || "—"],
+                ["Source", payload.source || "—"],
+                ["Session", payload.session.morning_window
+                    ? "morning " + payload.session.window_label
+                    : (payload.session.minutes_since_open === null ? "closed" : "after window")]
+            ];
+            document.getElementById("oi-spot-kv").innerHTML = rows.map(function (row) {
+                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
+            }).join("");
+        }
+
+        function renderKeyLevels(payload) {
+            var levels = payload.key_levels;
+            var rows = [
+                ["Major resistance (chhat)", fmt(levels.major_resistance)],
+                ["Resistance 2", fmt(levels.resistance_2)],
+                ["Resistance", fmt(levels.resistance)],
+                ["Spot", fmt(payload.spot)],
+                ["Support", fmt(levels.support)],
+                ["Support 2", fmt(levels.support_2)],
+                ["Major support (farsh)", fmt(levels.major_support)]
+            ];
+            document.getElementById("oi-keylevels").innerHTML = rows.map(function (row) {
+                var highlight = row[0] === "Spot" ? ' style="color:#f5a623;"' : "";
+                return '<span style="color:#93a1bb;">' + row[0] + "</span><span" + highlight +
+                    ">" + row[1] + "</span>";
+            }).join("");
+        }
+
+        function renderTradePlan(payload) {
+            var plan = payload.trade_plan;
+            var head = document.getElementById("oi-plan-head");
+            head.textContent = plan.headline + " · " + plan.passed + "/" + plan.total + " checks";
+            head.className = "oi-badge " + (plan.trade_ready ? "oi-support" :
+                plan.headline === "WAIT" ? "oi-neutral" : "oi-resistance");
+
+            var direction = document.getElementById("oi-plan-direction");
+            direction.textContent = plan.direction;
+            direction.style.color = plan.direction.indexOf("PUT") === 0 ? "#ff9f95" :
+                plan.direction.indexOf("CALL") === 0 ? "#7ce6a4" : "#93a1bb";
+
+            document.getElementById("oi-plan-reason").textContent = plan.reason;
+
+            var kv = [];
+            if (plan.level) {
+                kv.push(["Nearest 100-level",
+                    fmt(plan.level.price) + " (" + (plan.gap_to_level >= 0 ? "+" : "") +
+                    Math.round(plan.gap_to_level) + " pts)"]);
+            }
+            if (plan.crossed_level) {
+                kv.push(["Level cross", fmt(plan.crossed_level.price)]);
+            }
+            if (plan.stop_loss && plan.stop_loss.price) {
+                kv.push(["Stop loss", fmt(plan.stop_loss.price) + " (" +
+                    Math.round(plan.stop_loss.points) + " pts)"]);
+            } else {
+                kv.push(["Stop loss", "25 pts (entry ke baad)"]);
+            }
+            (plan.targets || []).forEach(function (target) {
+                kv.push([target.label, fmt(target.price) + " · " + Math.round(target.points) + " pts"]);
+            });
+            kv.push(["Data direction", plan.data_sign + " · spot " +
+                (plan.spot_move >= 0 ? "+" : "") + Math.round(plan.spot_move) + " pts"]);
+            document.getElementById("oi-plan-kv").innerHTML = kv.map(function (row) {
+                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
+            }).join("") + '<span style="grid-column:1 / -1; color:#93a1bb; font-weight:400;">' +
+                plan.naked_buy + "</span>";
+
+            var exits = document.getElementById("oi-plan-exits");
+            exits.innerHTML = (plan.exit_warnings || []).map(function (item) {
+                return "<li>" + item + "</li>";
+            }).join("");
+        }
+
+        function renderSetup(payload) {
+            document.getElementById("oi-setup").innerHTML = payload.setup.items.map(function (item) {
+                return '<li class="' + (item.ok ? "ok" : "warn") + '"><span class="mark">' +
+                    (item.ok ? "✓" : "!") + "</span><span>" + item.label + " — " +
+                    item.detail + "</span></li>";
+            }).join("");
+        }
+
+        function renderThreeStrike(payload) {
+            var body = document.querySelector("#oi-three tbody");
+            var rows = payload.three_strike.rows.map(function (row) {
+                var atm = row.strike === payload.atm ? " oi-atm" : "";
+                return "<tr class='" + atm.trim() + "'><td>" + fmt(row.strike) + "</td>" +
+                    '<td class="call">' + signedMoney(row.call_chg) + "</td>" +
+                    '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
+                    '<td class="' + heatClass(row.delta) + '">' + signedMoney(row.delta) + "</td>" +
+                    "<td>" + badge(row.side, row.verdict) + "</td></tr>";
+            });
+            var totals = payload.three_strike.totals;
+            rows.push('<tr class="oi-total"><td>Total</td><td class="call">' +
+                signedMoney(totals.call_chg) + '</td><td class="put">' + signedMoney(totals.put_chg) +
+                '</td><td>' + signedMoney(totals.delta) + "</td><td>" +
+                badge(totals.verdict_side, totals.delta > 0 ? "Farsh aage" : "Chhat aage") +
+                "</td></tr>");
+            body.innerHTML = rows.join("");
+
+            var note = document.getElementById("oi-three-note");
+            note.innerHTML = "Difference = Put OI change − Call OI change. Positive → farsh " +
+                "(put writer) aage, negative → chhat (call writer) aage." +
+                (payload.window_centered ? "" :
+                    ' <span style="color:#ffc466;">Window ATM se shuru nahi ho raha — video: teen ' +
+                    'strike price spot ke aas-paas (ATM + 2) rakho.</span>');
+        }
+
+        function renderIntraday(payload) {
+            var table = document.getElementById("oi-intraday");
+            var head = table.querySelector("thead");
+            var body = table.querySelector("tbody");
+            var strikes = payload.three_strike.rows.map(function (row) { return row.strike; });
+            var headRow = "<tr><th>Time</th><th>Spot</th>";
+            strikes.forEach(function (strike) {
+                headRow += '<th class="call">' + fmt(strike) + " C</th>" +
+                    '<th class="put">' + fmt(strike) + " P</th>";
+            });
+            headRow += '<th class="call">Call OI chg</th><th class="put">Put OI chg</th>' +
+                "<th>Difference</th><th>Change in difference</th><th>Runs</th><th>Rev signal</th></tr>";
+            head.innerHTML = headRow;
+
+            var rows = payload.intraday.rows;
+            if (!rows.length) {
+                body.innerHTML = '<tr><td colspan="' + (strikes.length * 2 + 7) +
+                    '" style="text-align:center;color:#93a1bb;">Abhi ek bhi bucket record nahi hua. ' +
+                    "Sampler har " + payload.history.sample_seconds + "s par snapshot leta hai — " +
+                    "thodi der baad refresh karein.</td></tr>";
+                return;
+            }
+            body.innerHTML = rows.map(function (row) {
+                var cells = "<tr><td>" + row.time + "</td><td>" + fmt(row.spot) + "</td>";
+                strikes.forEach(function (strike, position) {
+                    var cell = (row.strikes && row.strikes[position]) || {};
+                    cells += '<td class="call">' + signedMoney(cell.call_chg || 0) + "</td>" +
+                        '<td class="put">' + signedMoney(cell.put_chg || 0) + "</td>";
+                });
+                cells += '<td class="call">' + signedMoney(row.call_chg) + "</td>" +
+                    '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
+                    '<td class="' + heatClass(row.difference) + '">' + signedMoney(row.difference) + "</td>" +
+                    '<td class="' + heatClass(row.change) + '">' + signedMoney(row.change) + "</td>" +
+                    "<td>" + runBadge(row) + "</td>" +
+                    "<td>" + (row.reversal
+                        ? badge(row.reversal === "BULLISH" ? "support" : "resistance", row.reversal)
+                        : '<span style="color:#93a1bb;">—</span>') + "</td></tr>";
+                return cells;
+            }).join("");
+        }
+
+        function renderLadder(payload) {
+            var body = document.querySelector("#oi-ladder tbody");
+            body.innerHTML = payload.ladder.map(function (row) {
+                return "<tr class='" + (row.atm ? "oi-atm" : "") + "'><td>" + fmt(row.strike) +
+                    '</td><td class="call">' + signedMoney(row.call_chg) + "</td>" +
+                    '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
+                    '<td class="' + heatClass(row.net_oi_change) + '">' + signedMoney(row.net_oi_change) + "</td>" +
+                    "<td>" + signedMoney(row.net_oi) + "</td>" +
+                    '<td class="call">' + money(row.call_vol) + "</td>" +
+                    '<td class="put">' + money(row.put_vol) + "</td>" +
+                    "<td>" + (row.verdict === "support" ? '<span class="oi-pos">Support</span>' :
+                        row.verdict === "resistance" ? '<span class="oi-neg">Resistance</span>' :
+                        '<span style="color:#93a1bb;">Neutral</span>') + "</td></tr>";
+            }).join("");
+        }
+
+        function renderLevels(payload) {
+            var levels = payload.levels;
+            var nearestGann = levels.nearest_gann;
+            var nearestHundred = levels.nearest_100;
+            var kv = [
+                ["Nearest 100-level", nearestHundred ? fmt(nearestHundred.price) : "—"],
+                ["Nearest Gann (trail)", nearestGann ? fmt(nearestGann.price) : "—"],
+                ["Prev day high", fmt(levels.prev_day ? levels.prev_day.high : null)],
+                ["Prev day low", fmt(levels.prev_day ? levels.prev_day.low : null)]
+            ];
+            document.getElementById("oi-levels-kv").innerHTML = kv.map(function (row) {
+                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
+            }).join("");
+
+            var combined = levels.hundred.map(function (level) {
+                return { price: level.price, type: "100-interval" };
+            }).concat(levels.gann.map(function (level) {
+                return { price: level.price, type: "Gann " + level.label.replace("GANN", "") };
+            }));
+            combined.sort(function (a, b) {
+                return Math.abs(a.price - payload.spot) - Math.abs(b.price - payload.spot);
+            });
+            document.querySelector("#oi-levels tbody").innerHTML = combined.slice(0, 24)
+                .map(function (level) {
+                    var gap = level.price - payload.spot;
+                    return "<tr><td>" + fmt(level.price) + "</td><td>" + level.type + "</td>" +
+                        '<td class="' + (gap >= 0 ? "oi-neg" : "oi-pos") + '">' +
+                        (gap >= 0 ? "+" : "") + Math.round(gap) + "</td></tr>";
+                }).join("");
+        }
+
+        function fillCenterChoices(payload) {
+            var select = document.getElementById("oi-center");
+            var choices = payload.three_strike.choices || [];
+            if (select.dataset.filled === payload.index + ":" + choices.length) {
+                return;
+            }
+            select.innerHTML = '<option value="">ATM (' + fmt(payload.atm) + ")</option>" +
+                choices.map(function (strike) {
+                    return '<option value="' + strike + '">' + fmt(strike) + "</option>";
+                }).join("");
+            select.dataset.filled = payload.index + ":" + choices.length;
+            select.value = state.center;
+        }
+
+        function render(payload) {
+            document.getElementById("oi-error").hidden = true;
+            fillCenterChoices(payload);
+            renderSpot(payload);
+            renderKeyLevels(payload);
+            renderTradePlan(payload);
+            renderSetup(payload);
+            renderThreeStrike(payload);
+            renderIntraday(payload);
+            renderLadder(payload);
+            renderLevels(payload);
+
+            var status = document.getElementById("oi-status");
+            var today = new Date().toLocaleDateString("en-CA");
+            var practice = payload.history.selected_date !== today
+                ? " · practice " + payload.history.selected_date : "";
+            status.innerHTML = "<b>" + payload.market.state + "</b> · " + payload.market.as_of +
+                practice + "<br>over " + payload.intraday.bucket_minutes + " min · " +
+                payload.history.samples_today + " samples today · history " +
+                payload.history.dates.length + " day(s)";
+            if (payload.history.note) {
+                status.innerHTML += "<br>" + payload.history.note;
+            }
+        }
+
+        function showError(message) {
+            var box = document.getElementById("oi-error");
+            box.hidden = false;
+            box.textContent = message;
+        }
+
+        function load() {
+            if (!state.began) {
+                return;
+            }
+            var params = new URLSearchParams({
+                index: state.index,
+                bucket: state.bucket
+            });
+            if (state.center) {
+                params.set("center", state.center);
+            }
+            if (state.date) {
+                params.set("date", state.date);
+            }
+            if (state.time) {
+                params.set("time", state.time);
+            }
+            if (state.request) {
+                state.request.abort();
+            }
+            var controller = new AbortController();
+            state.request = controller;
+            fetch("/oi/structure?" + params.toString(), {
+                cache: "no-store",
+                signal: controller.signal
+            })
+                .then(function (response) {
+                    return response.json().then(function (payload) {
+                        if (!response.ok) {
+                            throw new Error(payload.error || "OI structure unavailable");
+                        }
+                        return payload;
+                    });
+                })
+                .then(render)
+                .catch(function (error) {
+                    if (error.name !== "AbortError") {
+                        showError(error.message);
+                        document.getElementById("oi-status").textContent =
+                            "Last successful data dikha rahe hain.";
+                    }
+                })
+                .finally(function () {
+                    state.request = null;
+                });
+        }
+
+        function startTimer() {
+            window.clearInterval(state.timer);
+            state.timer = window.setInterval(function () {
+                if (!document.getElementById("view-oi-structure").hidden && !state.date) {
+                    load();
+                }
+            }, 15000);
+        }
+
+        window.addEventListener("DOMContentLoaded", function () {
+            document.querySelectorAll("[data-oi-index]").forEach(function (button) {
+                button.addEventListener("click", function () {
+                    document.querySelectorAll("[data-oi-index]").forEach(function (other) {
+                        other.classList.toggle("active", other === button);
+                    });
+                    state.index = button.dataset.oiIndex;
+                    state.center = "";
+                    document.getElementById("oi-center").dataset.filled = "";
+                    load();
+                });
+            });
+
+            document.getElementById("oi-bucket").addEventListener("change", function (event) {
+                state.bucket = event.target.value;
+                load();
+            });
+            document.getElementById("oi-center").addEventListener("change", function (event) {
+                state.center = event.target.value;
+                load();
+            });
+            document.getElementById("oi-numbers").addEventListener("change", function (event) {
+                state.numbers = event.target.value;
+                load();
+            });
+            document.getElementById("oi-date").addEventListener("change", function (event) {
+                state.date = event.target.value;
+                load();
+            });
+            document.getElementById("oi-time").addEventListener("change", function (event) {
+                state.time = event.target.value;
+                load();
+            });
+            document.getElementById("oi-reload").addEventListener("click", load);
+            document.getElementById("oi-live").addEventListener("click", function () {
+                state.date = "";
+                state.time = "";
+                document.getElementById("oi-date").value = "";
+                document.getElementById("oi-time").value = "";
+                load();
+            });
+
+            document.querySelectorAll(".app-tab").forEach(function (tab) {
+                tab.addEventListener("click", function () {
+                    var target = tab.dataset.view;
+                    document.querySelectorAll(".app-tab").forEach(function (other) {
+                        other.classList.toggle("active", other === tab);
+                    });
+                    document.querySelectorAll(".app-view").forEach(function (view) {
+                        view.hidden = view.id !== target;
+                    });
+                    if (target === "view-oi-structure") {
+                        state.began = true;
+                        load();
+                    }
+                });
+            });
+
+            startTimer();
+        });
+    }());
+</script>

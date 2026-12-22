@@ -235,6 +235,14 @@
 </head>
 
 <body bgcolor="darkcyan">
+    <nav id="app-tabs" role="tablist">
+        <button class="app-tab active" type="button" data-view="view-option-chain"
+            role="tab">Option Chain</button>
+        <button class="app-tab" type="button" data-view="view-oi-structure"
+            role="tab">OI Structure</button>
+    </nav>
+
+    <div id="view-option-chain" class="app-view">
     <h1>Option Chain Analysis</h1>
 
     <script>
@@ -760,6 +768,11 @@
     </div>
     <br>
     <br>
+    </div>
+
+    <div id="view-oi-structure" class="app-view" hidden>
+        {% include "oi_panel.html" %}
+    </div>
 </body>
 
 </html>

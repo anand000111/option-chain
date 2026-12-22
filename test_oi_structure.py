@@ -1,0 +1,361 @@
+"""OI Structure engine ke unit tests (koi network call nahi)."""
+
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import oi_structure as oi
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+class RunScoreTest(unittest.TestCase):
+
+  def test_dot_ball(self):
+    self.assertEqual(oi.run_score(0)["level"], "dot")
+    self.assertEqual(oi.run_score(99_999)["label"], "dot ball")
+
+  def test_one_run(self):
+    self.assertEqual(oi.run_score(100_000)["label"], "1 run")
+    self.assertEqual(oi.run_score(499_999)["runs"], 1)
+
+  def test_four_runs(self):
+    self.assertEqual(oi.run_score(500_000)["label"], "4 runs")
+
+  def test_six_runs(self):
+    self.assertEqual(oi.run_score(1_500_000)["label"], "6 runs")
+    self.assertEqual(oi.run_score(-2_581_000)["label"], "6 runs")
+
+  def test_sign_ignore(self):
+    self.assertEqual(oi.run_score(-750_000)["runs"], oi.run_score(750_000)["runs"])
+
+
+class VerdictTest(unittest.TestCase):
+  """Numbers videoclip ke IndexOI sheet se liye gaye hain."""
+
+  def test_support(self):
+    # 25,800 : call 33,84,095 ; put 40,54,505 -> difference +6,70,410 -> Support
+    info = oi.verdict(33_84_095, 40_54_505)
+    self.assertEqual(info["text"], "Support")
+    self.assertEqual(info["side"], "support")
+    self.assertEqual(info["delta"], 670_410)
+
+  def test_resistance(self):
+    # 25,850 : difference -4,39,140 -> Resistance (strong nahi)
+    self.assertEqual(oi.verdict(30_48_825, 26_09_685)["text"], "Resistance")
+
+  def test_strong_resistance(self):
+    # 25,900 : difference -18,37,420 -> Strong Resistance
+    self.assertEqual(oi.verdict(32_48_440, 14_11_020)["text"], "Strong Resistance")
+
+  def test_strong_support(self):
+    # 25,700 : call -23,23,620 ; put 67,44,465 -> difference +90,68,085
+    self.assertEqual(oi.verdict(-23_23_620, 67_44_465)["text"], "Strong Support")
+
+  def test_neutral(self):
+    self.assertEqual(oi.verdict(50_000, 60_000)["text"], "Neutral")
+
+
+def _snapshot(spot, rows, stamp=None):
+  # Default stamp = abhi ka IST time, warna test calendar date par depend karega
+  # (raat 12 baje ke baad "aaj" badal jaata hai aur fixture stale ho jaati hai).
+  return {
+      "t": (stamp or datetime.now(IST)).isoformat(),
+      "spot": spot,
+      "source": "test",
+      "strikes": {
+          float(strike): {
+              "call_oi": call_oi, "put_oi": put_oi,
+              "call_chg": call_chg, "put_chg": put_chg,
+              "call_vol": call_vol, "put_vol": put_vol,
+              "call_ltp": 100.0, "put_ltp": 100.0,
+          }
+          for strike, (call_oi, put_oi, call_chg, put_chg, call_vol, put_vol) in rows.items()
+      },
+  }
+
+
+BASE_ROWS = {
+    25_750: (1_000_000, 200_000, -100_000, 400_000, 5_000, 6_000),
+    25_800: (2_000_000, 3_000_000, 3_384_095, 4_054_505, 7_000, 8_000),
+    25_850: (3_000_000, 1_500_000, 3_048_825, 2_609_685, 9_000, 10_000),
+    25_900: (4_000_000, 900_000, 3_248_440, 1_411_020, 11_000, 12_000),
+    25_950: (500_000, 400_000, 50_000, 60_000, 1_000, 2_000),
+}
+
+
+class HistoryTest(unittest.TestCase):
+
+  def setUp(self):
+    self.tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(self.tmp.cleanup)
+    self.patch = patch.object(oi, "HISTORY_DIR", Path(self.tmp.name))
+    self.patch.start()
+    self.addCleanup(self.patch.stop)
+    oi._samples_cache.clear()
+
+  FIXED = datetime(2026, 12, 22, 10, 0, tzinfo=IST)
+
+  def _fixed(self):
+    return _snapshot(25_787.0, BASE_ROWS, self.FIXED)
+
+  def _write(self, snapshot):
+    oi._append_sample("NIFTY", oi._compact_sample(snapshot))
+
+  def test_append_and_load(self):
+    self._write(self._fixed())
+    loaded = oi._load_day("NIFTY", datetime(2026, 12, 22).date())
+    self.assertEqual(len(loaded), 1)
+    self.assertEqual(loaded[0]["spot"], 25_787.0)
+
+  def test_bucket_change_in_difference(self):
+    first = datetime(2026, 12, 22, 10, 0, tzinfo=IST)
+    grow = {strike: (v[0], v[1], v[2], v[3] + 200_000, v[4], v[5])
+            for strike, v in BASE_ROWS.items()}
+    self._write(_snapshot(25_780.0, BASE_ROWS, first))
+    self._write(_snapshot(25_790.0, grow, first + timedelta(minutes=3)))
+
+    rows = oi._bucket_rows("NIFTY", first.date(), 3, [25_800.0, 25_850.0, 25_900.0])
+    self.assertEqual(len(rows), 2)
+    # Pehla bucket: 3 strikes ka put - call
+    self.assertEqual(rows[0]["call_chg"], 33_84_095 + 30_48_825 + 32_48_440)
+    self.assertEqual(rows[0]["put_chg"], 40_54_505 + 26_09_685 + 14_11_020)
+    self.assertEqual(rows[0]["difference"], 80_75_210 - 96_81_360)
+    # Doosre bucket me har put change +2,00,000 -> difference 6,00,000 badha
+    self.assertEqual(rows[1]["change"], 600_000)
+    self.assertEqual(rows[1]["runs"], 4)          # 5L-15L => 4 runs
+    self.assertEqual(rows[1]["reversal"], "BULLISH")
+
+  def test_available_dates(self):
+    self._write(self._fixed())
+    self.assertEqual(oi.available_dates("NIFTY"), ["2026-12-22"])
+
+  def test_history_endpoint_shape(self):
+    self._write(self._fixed())
+    payload = oi.history("NIFTY", "2026-12-22")
+    self.assertEqual(payload["samples"][0]["time"], "10:00:00")
+    self.assertEqual(payload["samples"][0]["strikes"], 5)
+
+
+def _sequence(increments, strike=25_800.0, start_spot=25_800.0):
+  """Buckets banao jahan har bucket ka change in difference = increments[i].
+
+  Pehla sample baseline (difference 0) hota hai, isliye har increment apne
+  bucket me "change" ban ke aata hai.
+  """
+  samples = []
+  base = datetime(2026, 12, 22, 9, 21, tzinfo=IST)
+  cumulative = 0
+  samples.append(_snapshot(start_spot,
+                           {int(strike): (1_000_000, 1_000_000, 0, 0, 0, 0)}, base))
+  for position, step in enumerate(increments):
+    cumulative += step
+    rows = {int(strike): (1_000_000, 1_000_000, 0, cumulative, 0, 0)}
+    samples.append(_snapshot(start_spot, rows,
+                             base + timedelta(minutes=3 * (position + 1))))
+  return samples
+
+
+class RunConfirmationTest(unittest.TestCase):
+  """Video 1 ke examples: 1 run x3, 4 runs x2, 6 runs x1, tolerance."""
+
+  def setUp(self):
+    self.tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(self.tmp.cleanup)
+    patch.object(oi, "HISTORY_DIR", Path(self.tmp.name)).start()
+    self.addCleanup(patch.stopall)
+    oi._samples_cache.clear()
+
+  def rows(self, increments):
+    for sample in _sequence(increments):
+      oi._append_sample("NIFTY", oi._compact_sample(sample))
+    # baseline bucket (change 0) hata do
+    return oi._bucket_rows("NIFTY", datetime(2026, 12, 22).date(), 3, [25_800.0])[1:]
+
+  def test_one_run_needs_three(self):
+    rows = self.rows([100_000, 200_000, 300_000])   # 3 lakh, 2 lakh, 4 lakh type
+    self.assertEqual([row["runs_level"] for row in rows], ["one", "one", "one"])
+    self.assertFalse(rows[0]["confirmed"])
+    self.assertFalse(rows[1]["confirmed"])
+    self.assertTrue(rows[2]["confirmed"])
+    self.assertEqual(rows[2]["confirm_count"], 3)
+
+  def test_four_runs_needs_two(self):
+    rows = self.rows([800_000, 900_000])            # 8 lakh, 9 lakh
+    self.assertEqual(rows[0]["runs_label"], "4 runs")
+    self.assertFalse(rows[0]["confirmed"])
+    self.assertTrue(rows[1]["confirmed"])
+    self.assertEqual(rows[1]["confirm_count"], 2)
+
+  def test_six_runs_needs_one(self):
+    rows = self.rows([1_700_000])                   # 17 lakh
+    self.assertEqual(rows[0]["runs_label"], "6 runs")
+    self.assertTrue(rows[0]["confirmed"])
+
+  def test_six_lakh_plus_ten_lakh_is_four_runs(self):
+    rows = self.rows([600_000, 1_000_000])          # video ka sawaal
+    self.assertEqual([row["runs_label"] for row in rows], ["4 runs", "4 runs"])
+    self.assertTrue(rows[1]["confirmed"])
+
+  def test_tolerance_six_runs(self):
+    rows = self.rows([1_461_000])                   # 14.61 lakh -> 6 runs (concession)
+    self.assertEqual(rows[0]["runs_label"], "6 runs")
+    self.assertTrue(rows[0]["confirmed"])
+
+  def test_opposite_colour_resets_streak(self):
+    rows = self.rows([100_000, -200_000, -300_000])
+    self.assertEqual(rows[0]["confirm_count"], 1)
+    self.assertEqual(rows[1]["confirm_count"], 1)   # colour badla -> reset
+    self.assertEqual(rows[2]["confirm_count"], 2)   # ab 2 negative
+    self.assertFalse(rows[2]["confirmed"])
+
+  def test_dot_ball_resets_streak(self):
+    rows = self.rows([100_000, 200_000, 50_000, 300_000, 200_000])
+    self.assertEqual(rows[2]["runs_level"], "dot")
+    self.assertEqual(rows[3]["confirm_count"], 1)
+    self.assertFalse(rows[3]["confirmed"])
+
+
+def _row(spot, change, difference, confirmed, runs_level="six", signal="6 runs confirmed"):
+  return {"spot": spot, "change": change, "difference": difference,
+          "runs_level": runs_level, "signal": signal, "confirmed": confirmed,
+          "has_previous": True}
+
+
+class TradePlanTest(unittest.TestCase):
+  """Video 1: sirf 100-level par, candle+data match, SL 25, Gann targets."""
+
+  def setUp(self):
+    self.hundred = oi.hundred_levels(25_780.0, above=5, below=5)
+    self.gann = oi.gann_levels(25_780.0, above=6, below=6)
+    self.market = {"open": True, "note": "live"}
+    self.session = oi._session_info(datetime(2026, 12, 22, 9, 45, tzinfo=IST))
+
+  def test_resistance_trade_at_level(self):
+    rows = [
+        _row(25_812.0, -100_000, -400_000, False, "one", "1 run 1/3"),
+        _row(25_796.0, -900_000, -1_300_000, True),
+    ]
+    plan = oi._trade_plan(25_796.0, rows, self.hundred, self.gann, {}, self.market, self.session)
+    self.assertEqual(plan["direction"], "PUT buy (resistance trade)")
+    self.assertTrue(plan["trade_ready"])
+    self.assertEqual(plan["stop_loss"]["price"], 25_821.0)
+    self.assertTrue(plan["targets"])
+    self.assertLess(plan["targets"][0]["price"], 25_796.0)
+
+  def test_no_trade_between_levels(self):
+    rows = [_row(25_850.0, -900_000, -1_300_000, True),
+            _row(25_852.0, -900_000, -1_300_000, True)]
+    plan = oi._trade_plan(25_852.0, rows, self.hundred, self.gann, {}, self.market, self.session)
+    self.assertEqual(plan["direction"], "NO TRADE")
+    self.assertFalse(plan["trade_ready"])
+    self.assertIn("beech", plan["reason"])
+
+  def test_dot_ball_blocks_trade(self):
+    rows = [_row(25_808.0, -40_000, -40_000, False, "dot", "dot ball"),
+            _row(25_796.0, -60_000, -100_000, False, "dot", "dot ball")]
+    plan = oi._trade_plan(25_796.0, rows, self.hundred, self.gann, {}, self.market, self.session)
+    self.assertEqual(plan["direction"], "NO TRADE")
+    self.assertIn("bucket", plan["reason"].lower())
+
+  def test_candle_data_mismatch_blocks(self):
+    # spot upar gaya (+), par data negative -> match nahi
+    rows = [_row(25_790.0, -900_000, -1_300_000, True),
+            _row(25_798.0, -900_000, -1_300_000, True)]
+    plan = oi._trade_plan(25_798.0, rows, self.hundred, self.gann, {}, self.market, self.session)
+    self.assertEqual(plan["direction"], "NO TRADE")
+    self.assertIn("direction", plan["reason"].lower())
+
+  def test_support_trade_with_retracement(self):
+    rows = [
+        _row(25_796.0, 200_000, 500_000, True, "one", "1 run 3/3"),
+        _row(25_812.0, 900_000, 1_400_000, True),
+    ]
+    plan = oi._trade_plan(25_812.0, rows, self.hundred, self.gann, {}, self.market, self.session)
+    self.assertEqual(plan["direction"], "CALL buy (support trade)")
+    self.assertEqual(plan["stop_loss"]["price"], 25_787.0)
+    self.assertEqual(plan["data_sign"], "bullish")
+    self.assertGreater(plan["targets"][0]["price"], 25_812.0)
+
+  def test_sideways_exit_warning(self):
+    rows = [_row(25_795.0, -900_000, -1_300_000, True),
+            _row(25_796.0, -900_000, -1_300_000, True),
+            _row(25_797.0, -900_000, -1_300_000, True)]
+    plan = oi._trade_plan(25_797.0, rows, self.hundred, self.gann, {}, self.market, self.session)
+    self.assertTrue(any("Sideways" in item for item in plan["exit_warnings"]))
+
+  def test_session_window(self):
+    evening = oi._session_info(datetime(2026, 12, 22, 18, 0, tzinfo=IST))
+    self.assertFalse(evening["morning_window"])
+    morning = oi._session_info(datetime(2026, 12, 22, 9, 20, tzinfo=IST))
+    self.assertTrue(morning["morning_window"])
+    self.assertTrue(morning["warmup"])
+
+
+class LevelsTest(unittest.TestCase):
+
+  def test_hundred_levels_bracket_price(self):
+    levels = oi.hundred_levels(25_787.0, above=2, below=2)
+    prices = [level["price"] for level in levels]
+    self.assertIn(25_800, prices)
+    self.assertIn(25_700, prices)
+    self.assertEqual(prices, sorted(prices))
+
+  def test_gann_levels_bracket_price(self):
+    levels = oi.gann_levels(25_787.0, above=3, below=3)
+    above = [l["price"] for l in levels if l["price"] > 25_787.0]
+    below = [l["price"] for l in levels if l["price"] < 25_787.0]
+    self.assertTrue(above and below)
+    self.assertTrue(all(price < 26_400 for price in above))
+
+  def test_gann_formula_matches_pine(self):
+    # (sqrt(price) + n*0.25)^2, 5 par round — Pine script ka same formula
+    price = 25_787.0
+    import math
+    expected = round((math.sqrt(price) + 0.25) ** 2 / 5) * 5
+    levels = oi.gann_levels(price, above=1, below=0)
+    self.assertEqual(levels[0]["price"], round(expected, 2))
+
+
+class StructurePayloadTest(unittest.TestCase):
+
+  def setUp(self):
+    self.tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(self.tmp.cleanup)
+    patch.object(oi, "HISTORY_DIR", Path(self.tmp.name)).start()
+    self.addCleanup(patch.stopall)
+    oi._samples_cache.clear()
+    snapshot = _snapshot(25_787.0, BASE_ROWS)
+    patch.object(oi, "_latest_snapshot", lambda index: snapshot).start()
+    patch.object(oi, "_index_meta", lambda index: {
+        "day_high": 25_850.0, "day_low": 25_700.0, "prev_close": 25_760.0, "open": 25_765.0,
+    }).start()
+    patch.object(oi, "SAMPLER_ENABLED", False).start()
+
+  def test_payload_keys(self):
+    payload = oi.structure("NIFTY")
+    for key in ("spot", "atm", "three_strike", "ladder", "intraday", "levels",
+                "setup", "market", "history", "key_levels"):
+      self.assertIn(key, payload)
+    self.assertEqual(payload["three_strike"]["totals"]["call_chg"], 96_81_360)
+    self.assertEqual(payload["three_strike"]["totals"]["put_chg"], 80_75_210)
+    self.assertEqual(len(payload["three_strike"]["rows"]), 3)
+    self.assertEqual(len(payload["intraday"]["rows"]), 1)
+    self.assertTrue(payload["ladder"])
+    self.assertIn("verdict", payload["ladder"][0])
+
+  def test_center_strike_selection(self):
+    payload = oi.structure("NIFTY", center=25_850)
+    self.assertEqual(payload["three_strike"]["center"], 25_850)
+    self.assertEqual(payload["three_strike"]["rows"][0]["strike"], 25_850)
+
+  def test_bad_index(self):
+    with self.assertRaises(Exception):
+      oi.structure("MIDCAP")
+
+
+if __name__ == "__main__":
+  unittest.main()

@@ -7,6 +7,7 @@ from flask import (Flask, g, jsonify, redirect, render_template, request,
                    session, url_for)
 from markupsafe import escape
 import dataparser as dp
+import oi_structure as oi
 from upstox_client import UpstoxClient, UpstoxError, upstox
 
 app = Flask(__name__, template_folder="")
@@ -46,7 +47,7 @@ def handle_data_provider_error(error):
   title = ("Live Upstox data is temporarily unavailable."
            if isinstance(error, dp.UpstoxDataError)
            else "Live market data is temporarily unavailable.")
-  if request.path.startswith(("/quotes", "/snapshot/", "/pcr/")):
+  if request.path.startswith(("/quotes", "/snapshot/", "/pcr/", "/oi/")):
     return jsonify({"error": str(error)}), 503
   return (
       "<div style='padding:20px; color:#7a1f1f; background:#ffe8e8; "
@@ -157,6 +158,50 @@ def upstox_disconnect():
     dp.reset_upstox_context(context_token)
 
 
+
+@app.route("/oi/structure")
+def oi_structure_payload():
+  """OI Structure tab ka data: three-strike verdict, difference,
+  change in difference, runs, ladder, Gann + 100 levels."""
+  try:
+    center = request.args.get("center")
+    center_value = float(center) if center not in (None, "") else None
+  except ValueError:
+    center_value = None
+  try:
+    bucket = int(request.args.get("bucket") or 3)
+  except ValueError:
+    bucket = 3
+  payload = oi.structure(
+      request.args.get("index") or "NIFTY",
+      center=center_value,
+      bucket_minutes=bucket,
+      day=request.args.get("date") or None,
+      at=request.args.get("time") or None,
+  )
+  return jsonify(payload)
+
+
+@app.route("/oi/history/<index>/<day>")
+def oi_history_payload(index, day):
+  return jsonify(oi.history(index.upper(), day))
+
+
+@app.route("/oi/levels/<index>")
+def oi_levels_payload(index):
+  """Chart ke levels (Pine indicator ke same formula) + spot."""
+  index = index.upper()
+  value, _ = dp._provider_index_value(index)
+  return jsonify({
+      "index": index,
+      "spot": round(value, 2),
+      "hundred": oi.hundred_levels(value),
+      "gann": oi.gann_levels(value),
+      "sample_seconds": oi.SAMPLE_SECONDS,
+  })
+
+
+
 # Route to fetch and display put-call ratio
 @app.route('/pcr/<index>')
 def get_pcr(index):
@@ -184,6 +229,12 @@ def get_data1(index):
 def get_banknifty(index):
   data = dp.niftyval(index.upper())
   return data
+
+
+# Background sampler: "change in difference" ke liye purane buckets chahiye.
+# gunicorn 1 worker chalata hai, isliye ek hi thread banta hai.
+if os.environ.get("LOCA_UNDER_TEST") != "1":
+  oi.ensure_sampler()
 
 
 # Main function to run the Flask app

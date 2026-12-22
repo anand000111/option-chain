@@ -1,0 +1,3815 @@
+diff --git a/.gitignore b/.gitignore
+index dd12127..e891f9b 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -5,3 +5,6 @@ __pycache__/
+ live-snapshot.json
+ .env
+ .env.*
++
++# OI Structure sampler history (local practice data)
++data/
+diff --git a/BACKTEST_REPORT.md b/BACKTEST_REPORT.md
+new file mode 100644
+index 0000000..33dfea1
+--- /dev/null
++++ b/BACKTEST_REPORT.md
+@@ -0,0 +1,123 @@
++# Re-check + Backtest report — LOCa OI Structure
++
++22-Dec-2026 · `oi_structure.py` · `backtest_oi.py` · **46 unit tests + 2 backtest modes pass**
++
++---
++
++## 1. Re-check: 5 bugs mile aur fix hue
++
++| # | Bug | Asar | Fix |
++|---|---|---|---|
++| 1 | `has_previous` ka matlab `change != 0` tha | 0-change bucket "data nahi" jaisa treat hota tha | Ab "pichhla bucket maujood hai"; dot ball alag check |
++| 2 | Practice date + time par filter sirf *aaj* lagta tha | Purani date chunne par us time ke **baad ke buckets** bhi aa jaate the (lookahead) | Filter har date par |
++| 3 | Ek hi minute me do live request → jsonl duplicate lines | History file phoolti thi | Ek minute = ek line |
++| 4 | `_bucket_rows` fixed 40-row cap | Backtest me din ke 120 buckets me se sirf 40 milte the | `limit` param, backtest `limit=0` |
++| 5 | `window_centered` galat definition | "ATM ke aas-paas" warning galat | Video jaisa: window ATM se shuru (ATM + 2) |
++
++Extra: exit reasons ab honest hain — `stop-loss`, **`cost-to-cost`** (target ke baad entry par SL),
++`gann-trail`, `sideways`, `time-exit`; MFE ab pura trade track karta hai.
++
++**Lookahead check:** har bucket par sirf `rows[:i+1]` diya jaata hai aur trade simulation
++entry ke **agle** bar se shuru hoti hai.
++
++---
++
++## 2. Method
++
++### Mode A — REAL data (chart half)
++- **NIFTY 5-min bars**, Yahoo Finance, 17-Nov → 22-Dec-2026, **1875 bars / 23 sessions**
++- Rules: 100-interval cross + close beyond, upside par 15–50 pt retracement, SL 25 (badi
++  candle par bada), Gann trailing, sideways exit
++- **Limitation:** historical option-chain **OI** free me nahi milta → **OI confirmation OFF**
++
++### Mode B — FULL engine (synthetic OI)
++- Synthetic 3-min OI history par **wahi code path**: `oi._bucket_rows` + `oi._trade_plan`
++- Coupled data (OI price ko lead karta hai = strategy ka premise) — pipeline validation
++
++---
++
++## 3. Mode A results — REAL NIFTY 5-min (24 variants)
++
++Poora sweep (SL × first-target × trail-mode × morning-only): `backtest_sweep.md`
++
++Highlights:
++
++| SL | first target | trail after T1 | morning only | trades | win % | total pts | avg R | max DD |
++|---|---|---|---|---|---|---|---|---|
++| 25 | Gann | **cost-to-cost** (video) | no | 79 | 21.5 | **−665** | −0.19 | −750 |
++| 25 | 30 pts | cost-to-cost | no | 82 | 29.3 | −294 | −0.12 | −359 |
++| 25 | Gann | **target** | no | 83 | 47.0 | −335 | −0.08 | −603 |
++| 25 | 30 pts | target | no | 88 | 55.7 | **+71** | +0.04 | −270 |
++| 40 | 30 pts | target | no | 84 | 61.9 | **+181** | +0.06 | −203 |
++| 40 | 30 pts | target | yes | 27 | **70.4** | +73 | +0.12 | −198 |
++| 15 | 30 pts | target | no | 90 | 53.3 | +23 | +0.03 | −266 |
++| 40 | Gann | cost-to-cost | yes | 26 | 23.1 | −195 | +0.03 | −434 |
++
++**Findings:**
++1. Video ka **cost-to-cost** rule (pehla target → SL entry par) sample me sabse mehnga hai —
++   PnL negative. SL ko **target par trail** karo to wahi setup break-even/slightly positive
++   ho jaata hai.
++2. **30-point first target** > Gann target (−294 → +181 at SL 40).
++3. **Morning-only** trades 3× kam, win% sabse zyada (70.4), par total points kam.
++4. Best variant bhi ~**+180 points / 23 din ≈ 7 pts/din** — brokerage + slippage ke baad
++   yeh noise ke barabar hai. Yani chart-half akele kaafi nahi.
++
++## 4. Mode B results — FULL engine (synthetic OI, 19 sessions)
++
++| Targets | Trail after T1 | Trades | Win % | Total pts | Avg R | Max DD |
++|---|---|---|---|---|---|---|
++| Gann | cost-to-cost | 78 | 46.2 | **+3329** | **1.31** | −98 |
++| Gann | target | 95 | 69.5 | +1513 | 0.47 | −100 |
++| 30 pts | cost-to-cost | 80 | 51.2 | +3319 | 1.28 | −84 |
++
++Gate stats (1478 bucket evaluations): level gate ne **1031 (70 %)** block kiye, run
++confirmation 769, candle↔data match 514, session window 1156 (non-blocking).
++Independent OI (bina coupling) par **0 trades** — gates kuch bhi pass nahi karte.
++
++**Matlab:** jab OI price ko lead karta hai to engine profit deta hai (avg R 1.3) → **pipeline
++sahi hai** (confirmation counting, gates, SL, trailing, exits). Data circular hai, isliye
++yeh profitability ka proof nahi.
++
++---
++
++## 5. Tuning suggestions (backtest se nikle)
++
++1. `OI_SIDEWAYS_POINTS` **5 → 8–10**: abhi 38–50 % trades sideways exit se nikalte hain.
++2. **Trail after first target**: `cost-to-cost` ki jagah **target par SL** (ya half-book).
++3. Naked option buy ho to **30-point first target** default rakho (`--first-target points`).
++4. **Morning window** (09:15–10:30) ko default filter banao — trades kam, win% zyada.
++5. **Level tolerance 15 pts** theek hai (70 % buckets block karta hai, video ka rule enforce).
++6. **Asli validation** ke liye real OI history chahiye — sampler roz chalne do; 2–3 mahine
++   baad `python backtest_oi.py --source history` real numbers dega.
++
++---
++
++## 6. Reproduce
++
++```bash
++cd loca
++python backtest_oi.py --source price --days 25                     # baseline (video rules)
++python backtest_oi.py --source price --days 25 --sweep             # 24 variants
++python backtest_oi.py --source price --days 25 --first-target points --trail-mode target
++python backtest_oi.py --source price --days 25 --morning-only
++python backtest_oi.py --source engine --days 25                    # full engine (synthetic)
++python backtest_oi.py --source history --days 30                   # jo OI khud record hua
++python -m unittest -v test_loca test_oi_structure                  # 46 tests
++```
++
++Files: `backtest_report.md`, `backtest_sweep.md`, `backtest_trades_price.csv`,
++`backtest_trades_engine.csv` (per trade: date, time, direction, level, entry, SL, exit,
++reason, points, R).
++
++---
++
++## 7. Bottom line (seedhi baat)
++
++- **Code sahi hai**: rules, confirmation counts, gates, SL/targets, trailing, exits — sab
++  unit tests + backtest me consistent. Re-check me 5 bugs fix hue.
++- **Chart-half akela paisa nahi banata** (real 23 din: −665 se +181 depending on settings;
++  best bhi costs ke baad ~zero).
++- **OI confirmation hi asli filter hai** — synthetic test me yahi difference dikha
++  (independent OI = 0 trades; coupled = +1.3 R).
++- **Isliye abhi koi profit claim nahi**: real historical OI ke bina verify nahi ho sakta.
++  Aage: sampler roz chalao (ya paid OI history lo), phir `--source history` se sach pata chalega.
+diff --git a/OI_STRUCTURE_GUIDE.md b/OI_STRUCTURE_GUIDE.md
+new file mode 100644
+index 0000000..b83623e
+--- /dev/null
++++ b/OI_STRUCTURE_GUIDE.md
+@@ -0,0 +1,183 @@
++# OI Structure tab + RSLEVEL Gann Levels indicator
++
++Do videos ke rules code me utar diye hain:
++
++- **Video 1** — 1:05:05 (`youtu.be/uQeQQyVCVbo`) — chhat/farsh, scorecard, over/run table,
++  100-level par trade, retracement, SL 25, Gann trailing, sideways exit
++- **Video 2** — 41:38 (`youtu.be/dpLNNVjCzaE`) — dashboard ka layout, theme/timeframe,
++  back-date practice, dot ball / 1-4-6, individual strike support-resistance
++
++Dono ka nichod ek hi table me hai; jahan video 1 zyada specific thi (confirmation counts,
++level gate, retracement) wahan video 1 follow kiya gaya hai.
++
++---
++
++## 1. Naya tab: **OI Structure**
++
++`webpage.html` me do tab hain: **Option Chain** (purana, jaisa tha) aur **OI Structure** (naya).
++
++| Card | Kya hota hai |
++| --- | --- |
++| **Spot / ATM** | spot, ATM, day high, day low, prev close, PCR, expiry, source, session |
++| **Key levels (OI based)** | chhat (call writer = resistance) aur farsh (put writer = support) ke levels |
++| **Trade plan** | direction (CALL/PUT/NO TRADE), reason, entry level, SL, Gann targets, exit warnings |
++| **Checklist** | video ke 6 rules ✓ / ! ke saath |
++| **Three strike range** | per strike Call OI chg, Put OI chg, Difference, Verdict + Total row |
++| **Change in OI — intraday** | har bucket = ek over; Difference, **Change in difference**, **Runs (confirmation ke saath)**, Rev signal |
++| **Strike ladder** | Net OI chg, Net OI, Call/Put volume, verdict heatmap |
++| **Chart levels** | 100-interval + Gann levels, prev day high/low, gap in points |
++
++### Controls
++- Index: NIFTY / BANKNIFTY / FINNIFTY / SENSEX
++- **Bucket (over)**: 1 / 2 / 3 / 5 / 10 min — video: **3 min** (1 min me noise)
++- **Three strikes**: ATM (ATM + 2) ya koi bhi center strike
++- **Numbers**: Lakh/Crore ya full digits (video: "260 = 2 crore 60 lakh")
++- **Practice date + time** (back-test), **Back to live**
++
++---
++
++## 2. Formulas — exactly video ke hisaab se
++
++```
++Chhat  = call writer  = resistance = LAAL
++Farsh  = put writer   = support    = HARA
++
++Difference            = Put OI change − Call OI change        ("scorecard")
++                        +ve → farsh aage (bullish), −ve → chhat aage (bearish)
++
++Change in difference  = is over ka Difference − pichhle over ka Difference
++                        ("ek over me kitne naye aaye / nikal gaye")
++
++Run scoring (|change in difference|, aur colour same hona chahiye):
++    < 1,00,000        → dot ball  → skip
++    1L – 5L           → 1 run     → 3 baar lagatar chahiye
++    5L – 15L          → 4 runs    → 2 baar chahiye
++    > 15L             → 6 runs    → 1 baar bhi chalta hai
++    14.5L+ (tolerance 50k) → 6 runs   (video: 14.61L ko 6 runs maana)
++
++Examples jo test me lock kiye hain:
++    3L, 2L, 4L      → 1 run × 3        → confirmed
++    8L, 9L          → 4 runs × 2       → confirmed
++    17L             → 6 runs × 1       → confirmed
++    6L, 10L         → 4 runs (2 baar)  → confirmed   (video ka sawaal)
++    14.61L          → 6 runs           → confirmed   (concession)
++
++Verdict (per strike):
++    Put chg − Call chg ≥ +10L → Strong Support      +ve → Support
++    −ve → Resistance            ≤ −10L → Strong Resistance
++    |delta| < 1L → Neutral
++```
++
++---
++
++## 3. Trade plan engine (video 1 ke rules)
++
++`oi_structure._trade_plan()` har request par yeh checklist banata hai:
++
++1. **Level par trade** — sirf **100-interval level** par, beech me nahi (gap ≤ 15 pts).
++2. **3-min bucket data** — dot ball nahi hona chahiye.
++3. **Run confirmation** — 1 run ×3 / 4 runs ×2 / 6 runs ×1.
++4. **Candle ↔ data match** — spot ka move aur change-in-difference ki direction same.
++   (Bearish trade ke liye laal candle + negative data, bullish ke liye green + positive.)
++5. **Retracement 15–50 pts** — sirf upside (support) trade me, profit booking ke liye.
++6. **Session** — video: best window 09:15–10:30; open ke pehle 10 min me data nahi.
++
++Direction decide hone par:
++
++- **SL** = 25 points (badi candle par swing + 5, jaise video me "800 ke upar")
++- **Targets** = agle Gann levels (trailing ke liye), naked buy par pehla target 30 points
++- **Exit warnings** = level par 3 buckets sideways, agla 100-level, expiry change
++
++Yu hi dashboard batata hai: *"Level 25,800 ke neeche close + change in difference negative →
++chhat aage"* ya *"Market level ke beech me hai — beech me trade nahi"*.
++
++---
++
++## 4. Naye endpoints
++
++| Route | Kaam |
++| --- | --- |
++| `GET /oi/structure?index=NIFTY&bucket=3&center=25800&date=2026-12-22&time=10:30` | tab ka pura JSON (trade_plan sameth) |
++| `GET /oi/history/NIFTY/2026-12-22` | us din ke saved samples |
++| `GET /oi/levels/NIFTY` | chart levels (100 + Gann) + spot — Pine indicator ke same formula |
++
++## 5. Env vars (sab optional)
++
++| Key | Default | Kaam |
++| --- | --- | --- |
++| `OI_SAMPLE_SECONDS` | `60` | sampler interval (60s se 1/2/3/5/10 min sab bucket ban jaate hain) |
++| `OI_TRACK_INDEXES` | `NIFTY` | jaise `NIFTY,BANKNIFTY` |
++| `OI_HISTORY_DAYS` | `15` | history retention (jsonl) |
++| `OI_HISTORY_DIR` | `data/oi_history` | history path |
++| `OI_SAMPLER` | `1` | `0` = sampler band |
++| `OI_DOT_MAX` / `OI_ONE_MAX` / `OI_FOUR_MAX` | `100000` / `500000` / `1500000` | run bands |
++| `OI_RUN_TOLERANCE` | `50000` | 6-run boundary par concession |
++| `OI_LEVEL_TOLERANCE` | `15` | 100-level se kitne points tak "level par" mana jaye |
++| `OI_RETRACE_MIN` / `OI_RETRACE_MAX` | `15` / `50` | retracement band |
++| `OI_STOP_LOSS_POINTS` | `25` | SL |
++| `OI_NAKED_FIRST_TARGET` | `30` | naked buy ka pehla target |
++| `OI_SIDEWAYS_POINTS` / `OI_SIDEWAYS_BUCKETS` | `5` / `3` | sideways exit detection |
++| `OI_STRONG_DELTA` | `1000000` | "Strong" verdict threshold |
++
++---
++
++## 6. RSLEVEL – Gann Levels (Pine Script)
++
++File: `rslevel_gann_levels.pine` → TradingView Pine Editor → paste → Save → Add to chart.
++
++- **Gann Levels**: show, levels above/below 20, color, width
++- **100-Interval Levels**: show, 20, color, width (video: trade sirf in levels par)
++- **Previous Day Levels**: high/low + colors (video: breakout trades ke liye)
++- **Level Settings**: anchor (Prev Close / Session Open / Current Price), Gann step,
++  rounding, interval step, labels, info table, **alert on level cross**
++
++```
++Gann level n = round_to_5( ( √anchor ± n · step )² )
++100-level    = floor(anchor/100)·100 ± n·100
++```
++
++Dashboard ka `/oi/levels/NIFTY` bhi yahi formula deta hai — chart aur tab ke numbers
++match karenge (anchor "Prev Close" rakho).
++
++---
++
++## 7. Chalana
++
++```bash
++cd loca
++pip install -r requirements.txt
++python main.py                       # http://127.0.0.1:8090
++python -m unittest -v test_loca test_oi_structure     # 46 tests
++node --test test_dashboard.cjs
++```
++
++Render: push karo, service auto-deploy. Koi naya secret nahi chahiye
++(SENSEX ke liye wahi purana `UPSTOX_ACCESS_TOKEN`).
++
++Verify: `/health`, `/oi/structure?index=NIFTY`, `/oi/levels/NIFTY`.
++
++---
++
++## 8. Backtest
++
++`backtest_oi.py` — teen modes:
++
++```bash
++python backtest_oi.py --source price --days 25 --sweep   # REAL NIFTY 5-min bars
++python backtest_oi.py --source engine --days 25          # full engine (synthetic OI)
++python backtest_oi.py --source history --days 30         # jo OI khud record hua hai
++```
++
++Results aur tuning suggestions: **`BACKTEST_REPORT.md`**.
++Short version: engine sahi chal raha hai (46 tests + backtest pass), par price-only rules
++negative hain — isliye real OI history ke bina profitability claim nahi ki ja sakti.
++
++## 9. Limits (honest)
++
++- **Candle data** LOCa load nahi karta — "candle ↔ data match" check spot ke move se
++  hota hai (proxy). Chart par 1-min candle TradingView se dekho; rule same hai.
++- **Practice mode**: video wala July-se-aaj data paid vendor ka hai. Yahan sampler aaj se
++  record karta hai (`data/oi_history/`), Render free plan par sleep/redeploy se reset.
++- **NIFTY-50 stock breadth panel** (29/50 rising, score breakdown, heatmap) abhi nahi hai —
++  50 stocks ka data chahiye.
++- Gann ka exact paid formula private hai — standard Square-of-9, `gannStep` se tunable.
+diff --git a/README.md b/README.md
+index a5ddcf5..9ef3c35 100644
+--- a/README.md
++++ b/README.md
+@@ -115,10 +115,27 @@ index. This rolls over automatically and supports monthly-only contracts.
+ Set `UPSTOX_EXPIRY` to a supported relative value or an explicit `YYYY-MM-DD`
+ date to override this selection.
+ 
++### OI Structure tab (video / IndexOI style)
++
++`webpage.html` me ek naya **OI Structure** tab hai jo teen-strike verdict,
++Difference, Change in difference, dot ball / 1-4-6 run scoring (1 run x3,
++4 runs x2, 6 runs x1), strike ladder, trade plan (100-level gate, candle-data
++match, SL 25, Gann trailing, sideways exit) aur Gann + 100-interval levels dikhata hai.
++Rules dono class videos se liye gaye hain. Data ke liye `/oi/structure`,
++`/oi/history/<index>/<date>` aur `/oi/levels/<index>` endpoints hain.
++
++`change in difference` ke liye ek background sampler `data/oi_history/` me
++snapshots likhta hai (`OI_SAMPLE_SECONDS`, default 60s; market hours only).
++Chart side ke liye TradingView indicator `rslevel_gann_levels.pine` diya gaya hai —
++wo bilkul wahi level formula use karta hai jo dashboard use karta hai.
++
++Poori detail, formulas, env vars aur practice-mode limitations:
++[`OI_STRUCTURE_GUIDE.md`](OI_STRUCTURE_GUIDE.md).
++
+ ## Checks
+ 
+ ```text
+-python -m unittest -v test_loca.py
++python -m unittest -v test_loca.py test_oi_structure.py
+ python -m py_compile main.py dataparser.py datastyler.py upstox_client.py
+ node --test test_dashboard.cjs
+ ```
+diff --git a/backtest_oi.py b/backtest_oi.py
+new file mode 100644
+index 0000000..4196025
+--- /dev/null
++++ b/backtest_oi.py
+@@ -0,0 +1,564 @@
++"""LOCa OI Structure — backtest harness.
++
++Do modes hain, dono ka apna matlab hai:
++
++  1. `--source price`  (REAL DATA)
++     Yahoo Finance se NIFTY 5-min bars (last ~30 din) le kar wahi rules chalate hain
++     jinme option-chain OI ki zaroorat nahi padti:
++        - 100-interval level cross + close beyond (video: "kandle level ke neeche close")
++        - upside trade ke liye 15-50 point retracement
++        - SL 25 pts (badi candle par bada), trailing Gann levels par
++        - level par 2-3 baar sideways -> exit
++     Historical *option chain OI* free me nahi milta, isliye is mode me OI confirmation
++     filter OFF hai. Yeh strategy ke "chart half" ka real-data test hai.
++
++  2. `--source engine` (FULL ENGINE, SYNTHETIC OI)
++     Synthetic OI history banata hai aur bilkul wahi code path chalata hai jo live me
++     chalta hai (oi._bucket_rows + oi._trade_plan), har bucket par sirf usi tak ka data
++     de kar (koi lookahead nahi). Isme level gate, run confirmation, candle-data match,
++     SL, Gann targets, sideways exit — sab lagta hai.
++     Data synthetic hai, isliye yeh ENGINE VALIDATION hai, profitability ka proof nahi.
++
++Chalane ka tarika:
++    python backtest_oi.py                          # dono modes
++    python backtest_oi.py --source price --days 30
++    python backtest_oi.py --source engine --days 20 --trades-out trades.csv
++"""
++
++from __future__ import annotations
++
++import argparse
++import csv
++import json
++import random
++import statistics
++import tempfile
++from datetime import date, datetime, time as dtime, timedelta
++from pathlib import Path
++from zoneinfo import ZoneInfo
++
++import oi_structure as oi
++
++IST = ZoneInfo("Asia/Kolkata")
++ROOT = Path(__file__).resolve().parent
++DATA_DIR = ROOT / "data" / "backtest"
++YAHOO_CACHE = DATA_DIR / "nsei_5m.json"
++SESSION_START = dtime(9, 20)
++SESSION_END = dtime(15, 15)
++MORNING_END = dtime(10, 30)
++
++
++# --------------------------------------------------------------------------- #
++# shared trade simulation (dono modes isi ko use karte hain)
++# --------------------------------------------------------------------------- #
++def simulate_trade(bars, start_index, direction, entry, sl_points, gann, cfg):
++    """bars: [{'t','o','h','l','c'}]; trade agle bar se chalti hai."""
++    long_side = direction == "CALL"
++    stop = entry - sl_points if long_side else entry + sl_points
++    initial_risk = sl_points
++
++    gann_targets = sorted(
++        [level["price"] for level in gann
++         if (level["price"] > entry if long_side else level["price"] < entry)],
++        reverse=not long_side,
++    )[:3]
++    if getattr(cfg, "first_target", "gann") == "points":
++        # video: naked option buy -> pehla target 30 points, phir cost-to-cost
++        first = entry + (cfg.first_target_points if long_side else -cfg.first_target_points)
++        targets = [first] + [level for level in gann_targets
++                            if (level > first if long_side else level < first)][:2]
++    else:
++        targets = gann_targets
++
++    next_target = 0
++    closes = []
++    best = 0.0
++    for index in range(start_index + 1, len(bars)):
++        bar = bars[index]
++        closes.append(bar["c"])
++        best = max(best, (bar["h"] - entry) if long_side else (entry - bar["l"]))
++        touched_target = None
++        while next_target < len(targets):
++            reached = (bar["h"] >= targets[next_target] if long_side
++                       else bar["l"] <= targets[next_target])
++            if not reached:
++                break
++            touched_target = targets[next_target]
++            next_target += 1
++            # video: pehla target -> cost to cost; uske baad trail
++            if next_target == 1:
++                stop = entry if getattr(cfg, "trail_mode", "entry") == "entry" else targets[0]
++            else:
++                stop = (targets[next_target - 2] if getattr(cfg, "trail_mode", "entry") == "entry"
++                        else max(stop, targets[next_target - 2]) if long_side
++                        else min(stop, targets[next_target - 2]))
++
++        # SL pehle check (conservative)
++        if (long_side and bar["l"] <= stop) or (not long_side and bar["h"] >= stop):
++            points = (stop - entry) if long_side else (entry - stop)
++            if next_target == 0:
++                reason = "stop-loss"
++            elif abs(stop - entry) < 0.01:
++                reason = "cost-to-cost"
++            else:
++                reason = "gann-trail"
++            return {"exit": round(stop, 2), "reason": reason,
++                    "points": round(points, 2), "r": round(points / initial_risk, 2),
++                    "bars": index - start_index, "mfe": round(best, 2)}
++
++        # video: level par 2-3 baar sideways -> exit
++        if len(closes) >= cfg.sideways_buckets:
++            window = closes[-cfg.sideways_buckets:]
++            if max(window) - min(window) <= cfg.sideways_points:
++                points = (bar["c"] - entry) if long_side else (entry - bar["c"])
++                return {"exit": round(bar["c"], 2), "reason": "sideways",
++                        "points": round(points, 2), "r": round(points / initial_risk, 2),
++                        "bars": index - start_index, "mfe": round(best, 2)}
++
++    last = bars[-1]["c"]
++    points = (last - entry) if long_side else (entry - last)
++    return {"exit": round(last, 2), "reason": "time-exit",
++            "points": round(points, 2), "r": round(points / initial_risk, 2),
++            "bars": len(bars) - start_index - 1, "mfe": round(best, 2)}
++
++
++# --------------------------------------------------------------------------- #
++# mode 1: REAL price data (Yahoo, NIFTY 5-min)
++# --------------------------------------------------------------------------- #
++def fetch_price_bars(days: int, refresh: bool = False):
++    DATA_DIR.mkdir(parents=True, exist_ok=True)
++    if YAHOO_CACHE.exists() and not refresh:
++        raw = json.loads(YAHOO_CACHE.read_text())
++    else:
++        import requests
++        response = requests.get(
++            "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI",
++            params={"range": "%dd" % max(days + 5, 20), "interval": "5m"},
++            headers={"User-Agent": "Mozilla/5.0"},
++            timeout=30,
++        )
++        response.raise_for_status()
++        raw = response.json()
++        YAHOO_CACHE.write_text(json.dumps(raw))
++
++    result = raw["chart"]["result"][0]
++    stamps = result["timestamp"]
++    quote = result["indicators"]["quote"][0]
++    bars = []
++    for position, stamp in enumerate(stamps):
++        close = quote["close"][position]
++        if close is None:
++            continue
++        bars.append({
++            "t": datetime.fromtimestamp(stamp, IST),
++            "o": quote["open"][position] or close,
++            "h": quote["high"][position] or close,
++            "l": quote["low"][position] or close,
++            "c": close,
++        })
++    return bars[-int(days * 75):] if days else bars
++
++
++def group_by_day(bars):
++    days = {}
++    for bar in bars:
++        days.setdefault(bar["t"].date(), []).append(bar)
++    return dict(sorted(days.items()))
++
++
++def run_price_backtest(bars, cfg):
++    cfg.sideways_buckets = oi.SIDEWAYS_BUCKETS
++    cfg.sideways_points = oi.SIDEWAYS_POINTS
++    by_day = group_by_day(bars)
++    days = list(by_day)
++    trades = []
++
++    for position in range(1, len(days)):
++        previous_day, current_day = days[position - 1], days[position]
++        anchor = by_day[previous_day][-1]["c"]           # video: anchor = prev close
++        hundred = oi.hundred_levels(anchor, above=25, below=25)
++        gann = oi.gann_levels(anchor, above=25, below=25)
++        levels = sorted(level["price"] for level in hundred)
++
++        session = [bar for bar in by_day[current_day]
++                   if SESSION_START <= bar["t"].time() <= SESSION_END]
++        if len(session) < 10:
++            continue
++
++        busy_until = -1
++        peak_after_cross = None
++        cross_level = None
++        for index in range(1, len(session) - 1):
++            if index <= busy_until:
++                continue
++            bar, previous = session[index], session[index - 1]
++            crossed = [level for level in levels
++                       if min(previous["c"], bar["c"]) <= level <= max(previous["c"], bar["c"])
++                       and level != previous["c"]]
++            if not crossed:
++                continue
++            level = min(crossed, key=lambda value: abs(value - bar["c"]))
++            if cfg.morning_only and bar["t"].time() > MORNING_END:
++                continue
++            if bar["c"] < previous["c"]:
++                # resistance trade: level ke neeche close
++                direction = "PUT"
++                entry = bar["c"]
++                sl_points = max(cfg.sl_points, round(bar["h"] - bar["l"], 2))
++                result = simulate_trade(session, index, direction, entry, sl_points, gann, cfg)
++                trades.append(_trade_row(current_day, bar, direction, level, entry,
++                                         sl_points, result, "cross-below"))
++                busy_until = index + max(1, result["bars"])
++                peak_after_cross = None
++            else:
++                # support trade: level ke upar cross, phir 15-50 pts retracement chahiye
++                if cross_level != level:
++                    cross_level, peak_after_cross = level, bar["h"]
++                peak_after_cross = max(peak_after_cross or bar["h"], bar["h"])
++                pullback = peak_after_cross - bar["c"]
++                if not (oi.RETRACE_MIN <= pullback <= oi.RETRACE_MAX) or bar["c"] <= level:
++                    continue
++                direction = "CALL"
++                entry = bar["c"]
++                sl_points = max(cfg.sl_points, round(bar["h"] - bar["l"], 2))
++                result = simulate_trade(session, index, direction, entry, sl_points, gann, cfg)
++                trades.append(_trade_row(current_day, bar, direction, level, entry,
++                                         sl_points, result, "cross-above+retrace"))
++                busy_until = index + max(1, result["bars"])
++                cross_level, peak_after_cross = None, None
++    return trades
++
++
++# --------------------------------------------------------------------------- #
++# mode 2: FULL engine (synthetic OI history -> oi._trade_plan)
++# --------------------------------------------------------------------------- #
++def synthesise_history(days: int, seed: int = 11, coupled: bool = True):
++    """Synthetic OI + spot, oi ke apne storage format me.
++
++    `coupled=True`  -> OI ek hidden regime (smart money) ko follow karta hai aur spot
++                       agle bucket me usi direction me jaata hai. Isse strategy ka
++                       premise (OI pehle, price baad me) hold karta hai — pipeline
++                       validation ke liye.
++    `coupled=False` -> OI aur price independent; strategy ke gates kaam hi nahi karte,
++                       jo dikhata hai ki OI confirmation kitna zaroori hai.
++    """
++    random.seed(seed)
++    folder = Path(tempfile.mkdtemp(prefix="loca-bt-"))
++    # samples oi ke apne storage me likho — repo ka data/ gandha na ho
++    original_dir, original_cache = oi.HISTORY_DIR, dict(oi._samples_cache)
++    oi.HISTORY_DIR = folder
++    oi._samples_cache.clear()
++    spot = 25_600.0
++    strikes = [25_000 + 50 * i for i in range(41)]
++    start = date(2026, 11, 2)
++    cumulative = {strike: [0.0, 0.0] for strike in strikes}   # [call_chg, put_chg]
++    trend = 0.0
++    smart = 0.0
++
++    for day_offset in range(days):
++        day = start + timedelta(days=day_offset)
++        if day.weekday() >= 5:
++            continue
++        trend = trend * 0.6 + random.uniform(-1, 1) * 400_000
++        minute = 0
++        while minute <= 360:
++            smart = 0.75 * smart + random.gauss(0, 0.9) if coupled else 0.0
++            spot += random.gauss(0, 9) + (smart * 8.0 if coupled else 0.0)
++            stamp = datetime.combine(day, dtime(9, 18), tzinfo=IST) + timedelta(minutes=minute)
++            rows = {}
++            for strike in strikes:
++                distance = (strike - spot) / 50.0
++                rows[str(strike)] = [
++                    int(1_500_000 + abs(distance) * 120_000),
++                    int(1_800_000 + abs(distance) * 130_000),
++                    int(cumulative[strike][0]),
++                    int(cumulative[strike][1]),
++                    int(9_000 + abs(distance) * 400),
++                    int(8_000 + abs(distance) * 420),
++                ]
++            oi._append_sample("NIFTY", {"t": stamp.isoformat(timespec="seconds"),
++                                        "spot": round(spot, 2), "src": "synthetic",
++                                        "strikes": rows})
++            # agle bucket ke liye OI change badhao — smart money ki direction me
++            for strike in strikes:
++                weight = 1.0 / (1.0 + abs(strike - spot) / 200.0)
++                push = smart * 260_000 * weight
++                noise = abs(random.gauss(0, 170_000))
++                call_step = (noise - push) if coupled else random.gauss(0, 240_000)
++                put_step = (-noise + push) if coupled else random.gauss(0, 240_000)
++                cumulative[strike][0] += call_step
++                cumulative[strike][1] += put_step
++            minute += cfg_bucket
++    oi.HISTORY_DIR = original_dir
++    oi._samples_cache.clear()
++    oi._samples_cache.update(original_cache)
++    return folder
++
++
++cfg_bucket = 3
++
++
++def run_engine_backtest(days: int, cfg):
++    return _replay_folder(synthesise_history(days), cfg)
++
++
++def run_history_backtest(days: int, cfg):
++    """Jo OI history app khud record karta hai (data/oi_history) usi par replay."""
++    return _replay_folder(Path(oi.HISTORY_DIR), cfg)
++
++
++def _replay_folder(folder: Path, cfg):
++    original = oi.HISTORY_DIR
++    oi.HISTORY_DIR = folder
++    oi._samples_cache.clear()
++    cfg.sideways_buckets = oi.SIDEWAYS_BUCKETS
++    cfg.sideways_points = oi.SIDEWAYS_POINTS
++    trades = []
++    gates = {}
++    evaluations = 0
++    try:
++        for path in sorted((folder / "NIFTY").glob("*.jsonl")):
++            day = date.fromisoformat(path.stem)
++            samples = oi._load_day("NIFTY", day)
++            if len(samples) < 8:
++                continue
++            anchor = samples[0]["spot"]
++            strikes = sorted(float(key) for key in samples[0]["strikes"])
++            window = oi._window(anchor, strikes, None)
++            hundred = oi.hundred_levels(anchor, above=25, below=25)
++            gann = oi.gann_levels(anchor, above=25, below=25)
++            rows = oi._bucket_rows("NIFTY", day, cfg_bucket, window, limit=0)
++            if len(rows) < 4:
++                continue
++            # spot path (bucket ke hisaab se) — trade simulation ke liye bars banao
++            bars = []
++            for position, row in enumerate(rows):
++                previous_spot = rows[position - 1]["spot"] if position else row["spot"]
++                bars.append({
++                    "t": datetime.combine(day, dtime(9, 18), tzinfo=IST) +
++                         timedelta(minutes=cfg_bucket * position),
++                    "o": previous_spot,
++                    "h": max(previous_spot, row["spot"]) + 4.0,
++                    "l": min(previous_spot, row["spot"]) - 4.0,
++                    "c": row["spot"],
++                })
++
++            busy_until = -1
++            for position in range(1, len(rows) - 1):
++                if position <= busy_until:
++                    continue
++                session = oi._session_info(datetime.combine(
++                    day, dtime(9, 18), tzinfo=IST) + timedelta(minutes=cfg_bucket * position))
++                plan = oi._trade_plan(rows[position]["spot"], rows[:position + 1],
++                                      hundred, gann, {}, {"open": True, "note": "bt"}, session)
++                evaluations += 1
++                for item in plan["checks"]:
++                    if item["ok"]:
++                        continue
++                    key = item["label"].split("(")[0].strip()
++                    gates[key] = gates.get(key, 0) + 1
++                if not plan["trade_ready"]:
++                    continue
++                # engine mode me bhi SL/targets plan se hi aate hain
++                direction = "PUT" if plan["direction"].startswith("PUT") else "CALL"
++                sl_points = plan["stop_loss"]["points"]
++                cfg.trail_mode = getattr(cfg, "trail_mode", "entry")
++                result = simulate_trade(bars, position, direction, rows[position]["spot"],
++                                        sl_points, gann, cfg)
++                trades.append({
++                    "date": day.isoformat(),
++                    "time": rows[position]["time"],
++                    "direction": direction,
++                    "level": plan["level"]["price"] if plan["level"] else None,
++                    "entry": round(rows[position]["spot"], 2),
++                    "sl_points": sl_points,
++                    "exit": result["exit"],
++                    "reason": result["reason"],
++                    "points": result["points"],
++                    "r": result["r"],
++                    "signal": rows[position]["signal"],
++                    "setup": plan["direction"],
++                })
++                busy_until = position + max(1, result["bars"] // 1, 1)
++    finally:
++        oi.HISTORY_DIR = original
++        oi._samples_cache.clear()
++    trades.append({"__gates__": {"evaluations": evaluations,
++                                 "blocked": gates}})
++    return trades
++
++
++# --------------------------------------------------------------------------- #
++# reporting
++# --------------------------------------------------------------------------- #
++def _trade_row(day, bar, direction, level, entry, sl_points, result, setup):
++    return {
++        "date": day.isoformat(),
++        "time": bar["t"].strftime("%H:%M"),
++        "direction": direction,
++        "level": round(level, 2),
++        "entry": round(entry, 2),
++        "sl_points": round(sl_points, 2),
++        "exit": result["exit"],
++        "reason": result["reason"],
++        "points": result["points"],
++        "r": result["r"],
++        "signal": "price-only",
++        "setup": setup,
++    }
++
++
++def summarise(trades, label):
++    if not trades:
++        return {"label": label, "trades": 0}
++    points = [trade["points"] for trade in trades]
++    wins = [value for value in points if value > 0]
++    losses = [value for value in points if value <= 0]
++    equity, peak, drawdown = 0.0, 0.0, 0.0
++    for value in points:
++        equity += value
++        peak = max(peak, equity)
++        drawdown = min(drawdown, equity - peak)
++    reasons = {}
++    for trade in trades:
++        reasons[trade["reason"]] = reasons.get(trade["reason"], 0) + 1
++    return {
++        "label": label,
++        "trades": len(trades),
++        "wins": len(wins),
++        "losses": len(losses),
++        "win_rate": round(100 * len(wins) / len(trades), 1),
++        "total_points": round(sum(points), 1),
++        "avg_points": round(statistics.fmean(points), 2),
++        "avg_win": round(statistics.fmean(wins), 1) if wins else 0,
++        "avg_loss": round(statistics.fmean(losses), 1) if losses else 0,
++        "avg_r": round(statistics.fmean([trade["r"] for trade in trades]), 2),
++        "best": round(max(points), 1),
++        "worst": round(min(points), 1),
++        "max_drawdown_points": round(drawdown, 1),
++        "exit_reasons": reasons,
++        "days": len({trade["date"] for trade in trades}),
++        "trades_per_day": round(len(trades) / max(1, len({trade["date"] for trade in trades})), 2),
++    }
++
++
++def write_csv(trades, path):
++    if not trades:
++        return
++    path.parent.mkdir(parents=True, exist_ok=True)
++    with path.open("w", newline="", encoding="utf-8") as handle:
++        writer = csv.DictWriter(handle, fieldnames=list(trades[0]))
++        writer.writeheader()
++        writer.writerows(trades)
++
++
++def main():
++    parser = argparse.ArgumentParser(description="LOCa OI Structure backtest")
++    parser.add_argument("--source",
++                        choices=["price", "engine", "history", "both", "none"],
++                        default="both",
++                        help="history = jo OI data app ne khud record kiya hai")
++    parser.add_argument("--days", type=int, default=25)
++    parser.add_argument("--sl", type=float, default=25.0)
++    parser.add_argument("--morning-only", action="store_true")
++    parser.add_argument("--report", default=str(ROOT / "backtest_report.md"))
++    parser.add_argument("--first-target", choices=["gann", "points"], default="gann")
++    parser.add_argument("--first-target-points", type=float, default=30.0)
++    parser.add_argument("--trail-mode", choices=["entry", "target"], default="entry",
++                        help="first target ke baad SL kahan: entry (cost-to-cost) ya target")
++    parser.add_argument("--sweep", action="store_true",
++                        help="price mode par SL / first-target / morning-only sweep")
++    args = parser.parse_args()
++
++    class Cfg:
++        sl_points = args.sl
++        sideways_buckets = 3
++        sideways_points = 5.0
++        morning_only = args.morning_only
++        first_target = args.first_target
++        first_target_points = args.first_target_points
++        trail_mode = args.trail_mode
++
++    cfg = Cfg()
++    summaries = []
++
++    if args.source in ("price", "both"):
++        bars = fetch_price_bars(args.days)
++        trades = run_price_backtest(bars, cfg)
++        write_csv(trades, ROOT / "backtest_trades_price.csv")
++        summary = summarise(trades, "REAL price (NIFTY 5-min, no OI filter)")
++        summary["bars"] = len(bars)
++        summary["from"] = bars[0]["t"].strftime("%d-%b-%Y")
++        summary["to"] = bars[-1]["t"].strftime("%d-%b-%Y")
++        summaries.append(summary)
++
++    if args.sweep:
++        bars = fetch_price_bars(args.days)
++        rows = []
++        for sl in (15.0, 25.0, 40.0):
++            for first_target in ("gann", "points"):
++              for trail_mode in ("entry", "target"):
++                for morning_only in (False, True):
++                    variant = Cfg()
++                    variant.trail_mode = trail_mode
++                    variant.sl_points = sl
++                    variant.sideways_buckets = 3
++                    variant.sideways_points = 5.0
++                    variant.morning_only = morning_only
++                    variant.first_target = first_target
++                    variant.first_target_points = args.first_target_points
++                    variant_trades = run_price_backtest(bars, variant)
++                    summary = summarise(variant_trades, "sl=%s target=%s trail=%s morning=%s" %
++                                        (sl, first_target, trail_mode, morning_only))
++                    rows.append((sl, first_target, trail_mode, morning_only, summary))
++        lines = ["## Price-mode sweep (REAL NIFTY 5-min)", "",
++                 "| SL | first target | trail | morning only | trades | win % | total pts | avg R | max DD |",
++                 "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
++        for sl, first_target, trail_mode, morning, summary in rows:
++            lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
++                sl, first_target, trail_mode, morning, summary.get("trades", 0),
++                summary.get("win_rate", 0), summary.get("total_points", 0),
++                summary.get("avg_r", 0), summary.get("max_drawdown_points", 0)))
++        Path(ROOT / "backtest_sweep.md").write_text("\n".join(lines) + "\n")
++        print("\n".join(lines))
++
++    if args.source in ("engine", "both"):
++        produced = run_engine_backtest(args.days, cfg)
++        gates = produced.pop()["__gates__"] if produced and "__gates__" in produced[-1] else {}
++        write_csv(produced, ROOT / "backtest_trades_engine.csv")
++        summary = summarise(produced, "FULL engine (synthetic OI, coupled)")
++        summary["gates"] = gates
++        summaries.append(summary)
++
++    if args.source == "history":
++        produced = run_history_backtest(args.days, cfg)
++        gates = produced.pop()["__gates__"] if produced and "__gates__" in produced[-1] else {}
++        write_csv(produced, ROOT / "backtest_trades_history.csv")
++        summary = summarise(produced, "REAL recorded OI history (data/oi_history)")
++        summary["gates"] = gates
++        summaries.append(summary)
++
++    lines = ["# Backtest report", ""]
++    for summary in summaries:
++        lines.append("## " + summary["label"])
++        if not summary.get("trades"):
++            lines.append("_Koi trade nahi bana — filters ne sab block kar diya._")
++            lines.append("")
++            continue
++        for key in ("trades", "wins", "losses", "win_rate", "total_points", "avg_points",
++                    "avg_win", "avg_loss", "avg_r", "best", "worst",
++                    "max_drawdown_points", "days", "trades_per_day"):
++            lines.append("- **%s**: %s" % (key, summary[key]))
++        lines.append("- **exit reasons**: %s" % summary["exit_reasons"])
++        if summary.get("gates"):
++            lines.append("- **gate failures**: %s" % summary["gates"])
++        if summary.get("bars"):
++            lines.append("- **data**: %s → %s, %d bars" %
++                         (summary["from"], summary["to"], summary["bars"]))
++        lines.append("")
++    Path(args.report).write_text("\n".join(lines))
++    print("\n".join(lines))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/backtest_report.md b/backtest_report.md
+new file mode 100644
+index 0000000..60e42d3
+--- /dev/null
++++ b/backtest_report.md
+@@ -0,0 +1,19 @@
++# Backtest report
++
++## FULL engine (synthetic OI, coupled)
++- **trades**: 95
++- **wins**: 66
++- **losses**: 29
++- **win_rate**: 69.5
++- **total_points**: 1513.4
++- **avg_points**: 15.93
++- **avg_win**: 35.0
++- **avg_loss**: -27.6
++- **avg_r**: 0.47
++- **best**: 124.9
++- **worst**: -54.0
++- **max_drawdown_points**: -100.1
++- **days**: 19
++- **trades_per_day**: 5.0
++- **exit reasons**: {'gann-trail': 52, 'stop-loss': 21, 'sideways': 19, 'time-exit': 3}
++- **gate failures**: {'evaluations': 1743, 'blocked': {'Level par trade': 1232, 'Run confirmation': 874, 'Retracement 15–50 pts': 1296, 'Candle ↔ data direction match': 606, 'Session timing': 1390, '3-min bucket data': 87}}
+diff --git a/backtest_sweep.md b/backtest_sweep.md
+new file mode 100644
+index 0000000..82abd3a
+--- /dev/null
++++ b/backtest_sweep.md
+@@ -0,0 +1,28 @@
++## Price-mode sweep (REAL NIFTY 5-min)
++
++| SL | first target | trail | morning only | trades | win % | total pts | avg R | max DD |
++| --- | --- | --- | --- | --- | --- | --- | --- | --- |
++| 15.0 | gann | entry | False | 80 | 21.2 | -501.4 | -0.11 | -652.7 |
++| 15.0 | gann | entry | True | 27 | 22.2 | -217.8 | -0.03 | -457.0 |
++| 15.0 | gann | target | False | 86 | 46.5 | -300.8 | -0.04 | -571.7 |
++| 15.0 | gann | target | True | 27 | 51.9 | -55.2 | 0.05 | -405.9 |
++| 15.0 | points | entry | False | 84 | 27.4 | -353.1 | -0.15 | -404.0 |
++| 15.0 | points | entry | True | 28 | 32.1 | -240.4 | -0.16 | -270.5 |
++| 15.0 | points | target | False | 90 | 53.3 | 23.3 | 0.03 | -265.9 |
++| 15.0 | points | target | True | 28 | 64.3 | 13.4 | 0.05 | -197.9 |
++| 25.0 | gann | entry | False | 79 | 21.5 | -665.4 | -0.19 | -749.6 |
++| 25.0 | gann | entry | True | 27 | 22.2 | -219.3 | -0.03 | -458.5 |
++| 25.0 | gann | target | False | 83 | 47.0 | -335.1 | -0.08 | -602.9 |
++| 25.0 | gann | target | True | 27 | 51.9 | -56.7 | 0.05 | -407.4 |
++| 25.0 | points | entry | False | 82 | 29.3 | -294.3 | -0.12 | -359.2 |
++| 25.0 | points | entry | True | 28 | 32.1 | -241.9 | -0.16 | -272.0 |
++| 25.0 | points | target | False | 88 | 55.7 | 70.6 | 0.04 | -269.9 |
++| 25.0 | points | target | True | 28 | 64.3 | 11.9 | 0.05 | -197.9 |
++| 40.0 | gann | entry | False | 76 | 23.7 | -704.8 | -0.15 | -782.8 |
++| 40.0 | gann | entry | True | 26 | 23.1 | -195.1 | 0.03 | -434.2 |
++| 40.0 | gann | target | False | 79 | 51.9 | -332.7 | -0.05 | -481.0 |
++| 40.0 | gann | target | True | 26 | 57.7 | -23.4 | 0.12 | -383.2 |
++| 40.0 | points | entry | False | 78 | 32.1 | -235.0 | -0.06 | -297.3 |
++| 40.0 | points | entry | True | 27 | 33.3 | -210.6 | -0.1 | -240.6 |
++| 40.0 | points | target | False | 84 | 61.9 | 180.8 | 0.06 | -202.8 |
++| 40.0 | points | target | True | 27 | 70.4 | 73.2 | 0.12 | -197.9 |
+diff --git a/backtest_trades_engine.csv b/backtest_trades_engine.csv
+new file mode 100644
+index 0000000..22d7b8f
+--- /dev/null
++++ b/backtest_trades_engine.csv
+@@ -0,0 +1,96 @@
++date,time,direction,level,entry,sl_points,exit,reason,points,r,signal,setup
++2026-11-02,09:51,PUT,25400,25395.37,25.0,25340.0,gann-trail,55.37,2.21,6 runs confirmed,PUT buy (resistance trade)
++2026-11-02,10:12,PUT,25300,25288.13,42,25330.13,stop-loss,-42.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-02,10:45,CALL,25400,25403.02,32,25420.0,gann-trail,16.98,0.53,4 runs confirmed,CALL buy (support trade)
++2026-11-02,14:42,PUT,25600,25593.07,36,25629.07,stop-loss,-36.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-03,10:54,PUT,25700,25690.36,25.0,25715.36,stop-loss,-25.0,-1.0,4 runs confirmed,PUT buy (resistance trade)
++2026-11-03,11:42,PUT,25800,25794.1,28,25755.0,gann-trail,39.1,1.4,6 runs confirmed,PUT buy (resistance trade)
++2026-11-03,12:27,CALL,25800,25813.41,30,25835.0,gann-trail,21.59,0.72,4 runs confirmed,CALL buy (support trade)
++2026-11-04,09:45,PUT,26100,26097.21,28,26125.21,stop-loss,-28.0,-1.0,4 runs confirmed,PUT buy (resistance trade)
++2026-11-04,10:45,PUT,26100,26093.97,29,26020.0,gann-trail,73.97,2.55,6 runs confirmed,PUT buy (resistance trade)
++2026-11-04,11:21,PUT,26000,25985.62,41,25940.0,gann-trail,45.62,1.11,6 runs confirmed,PUT buy (resistance trade)
++2026-11-04,11:42,PUT,25900,25899.74,30,25860.0,gann-trail,39.74,1.32,4 runs confirmed,PUT buy (resistance trade)
++2026-11-04,13:21,PUT,25900,25887.21,25.0,25860.0,gann-trail,27.21,1.09,4 runs confirmed,PUT buy (resistance trade)
++2026-11-04,14:00,PUT,25800,25794.57,25.0,25819.57,stop-loss,-25.0,-1.0,4 runs confirmed,PUT buy (resistance trade)
++2026-11-04,14:36,CALL,25900,25904.35,32,25940.0,gann-trail,35.65,1.11,1 run confirmed,CALL buy (support trade)
++2026-11-05,09:27,PUT,25900,25898.04,60,25885.0,gann-trail,13.04,0.22,6 runs confirmed,PUT buy (resistance trade)
++2026-11-05,09:57,CALL,25900,25902.02,39,25903.59,sideways,1.57,0.04,4 runs confirmed,CALL buy (support trade)
++2026-11-05,11:06,PUT,25900,25897.5,39,25885.0,gann-trail,12.5,0.32,6 runs confirmed,PUT buy (resistance trade)
++2026-11-05,12:33,CALL,26100,26102.32,57,26125.0,gann-trail,22.68,0.4,6 runs confirmed,CALL buy (support trade)
++2026-11-05,13:21,PUT,26100,26099.5,29,26097.3,sideways,2.2,0.08,6 runs confirmed,PUT buy (resistance trade)
++2026-11-05,13:33,PUT,26100,26095.92,25.0,26120.92,stop-loss,-25.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-05,15:03,PUT,26200,26185.67,37,26164.06,time-exit,21.61,0.58,6 runs confirmed,PUT buy (resistance trade)
++2026-11-06,10:06,PUT,26200,26190.32,25.0,26194.22,sideways,-3.9,-0.16,6 runs confirmed,PUT buy (resistance trade)
++2026-11-06,10:57,CALL,26300,26312.39,50,26298.21,sideways,-14.18,-0.28,6 runs confirmed,CALL buy (support trade)
++2026-11-06,12:06,PUT,26200,26189.86,59,26065.0,gann-trail,124.86,2.12,6 runs confirmed,PUT buy (resistance trade)
++2026-11-06,14:27,CALL,26200,26211.41,44,26230.0,gann-trail,18.59,0.42,6 runs confirmed,CALL buy (support trade)
++2026-11-09,10:03,PUT,26300,26293.49,32,26215.0,gann-trail,78.49,2.45,6 runs confirmed,PUT buy (resistance trade)
++2026-11-09,10:36,PUT,26100,26091.29,48,26055.0,gann-trail,36.29,0.76,6 runs confirmed,PUT buy (resistance trade)
++2026-11-09,10:51,PUT,26000,25992.03,45,25975.0,gann-trail,17.03,0.38,6 runs confirmed,PUT buy (resistance trade)
++2026-11-09,11:09,PUT,25900,25889.6,71,25856.79,sideways,32.81,0.46,6 runs confirmed,PUT buy (resistance trade)
++2026-11-09,11:54,PUT,25800,25789.61,35,25824.61,stop-loss,-35.0,-1.0,4 runs confirmed,PUT buy (resistance trade)
++2026-11-09,14:15,PUT,25900,25893.85,44,25937.85,stop-loss,-44.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-10,09:21,CALL,26100,26108.49,45,26150.0,gann-trail,41.51,0.92,6 runs confirmed,CALL buy (support trade)
++2026-11-10,09:54,PUT,26200,26194.13,35,26229.13,stop-loss,-35.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-10,12:39,PUT,26400,26398.49,25.0,26395.0,gann-trail,3.49,0.14,4 runs confirmed,PUT buy (resistance trade)
++2026-11-10,13:45,PUT,26300,26289.34,66,26230.0,gann-trail,59.34,0.9,6 runs confirmed,PUT buy (resistance trade)
++2026-11-10,14:30,CALL,26200,26212.71,52,26230.0,gann-trail,17.29,0.33,6 runs confirmed,CALL buy (support trade)
++2026-11-11,10:54,PUT,26100,26087.83,27,26030.0,gann-trail,57.83,2.14,6 runs confirmed,PUT buy (resistance trade)
++2026-11-11,11:15,PUT,26000,25989.64,51,25950.0,gann-trail,39.64,0.78,6 runs confirmed,PUT buy (resistance trade)
++2026-11-11,11:39,PUT,25800,25785.44,33,25710.0,gann-trail,75.44,2.29,6 runs confirmed,PUT buy (resistance trade)
++2026-11-11,12:30,PUT,25600,25593.39,29,25622.39,stop-loss,-29.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-11,14:21,PUT,25700,25692.57,25.0,25717.57,stop-loss,-25.0,-1.0,4 runs confirmed,PUT buy (resistance trade)
++2026-11-12,09:24,CALL,25800,25804.27,56,25817.22,sideways,12.95,0.23,6 runs confirmed,CALL buy (support trade)
++2026-11-12,10:12,PUT,25700,25687.88,39,25675.0,gann-trail,12.88,0.33,6 runs confirmed,PUT buy (resistance trade)
++2026-11-12,14:48,PUT,25600,25589.63,27,25515.0,gann-trail,74.63,2.76,6 runs confirmed,PUT buy (resistance trade)
++2026-11-13,09:36,CALL,25600,25601.9,25.0,25620.0,gann-trail,18.1,0.72,6 runs confirmed,CALL buy (support trade)
++2026-11-13,10:21,CALL,25700,25702.33,25.0,25677.33,stop-loss,-25.0,-1.0,4 runs confirmed,CALL buy (support trade)
++2026-11-13,11:42,CALL,25900,25905.83,73,25940.0,gann-trail,34.17,0.47,6 runs confirmed,CALL buy (support trade)
++2026-11-13,12:33,PUT,25900,25894.38,44,25870.45,sideways,23.93,0.54,6 runs confirmed,PUT buy (resistance trade)
++2026-11-13,14:42,PUT,25900,25894.01,39,25925.43,sideways,-31.42,-0.81,4 runs confirmed,PUT buy (resistance trade)
++2026-11-16,09:27,PUT,26000,25996.13,25.0,25915.0,gann-trail,81.13,3.25,6 runs confirmed,PUT buy (resistance trade)
++2026-11-16,10:21,PUT,25800,25785.14,44,25755.0,gann-trail,30.14,0.68,6 runs confirmed,PUT buy (resistance trade)
++2026-11-16,12:27,PUT,25700,25689.08,44,25733.08,stop-loss,-44.0,-1.0,4 runs confirmed,PUT buy (resistance trade)
++2026-11-16,14:33,PUT,26000,25997.84,54,26051.84,stop-loss,-54.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-17,12:09,PUT,26300,26298.91,55,26260.0,gann-trail,38.91,0.71,6 runs confirmed,PUT buy (resistance trade)
++2026-11-17,12:54,PUT,26200,26198.79,41,26239.79,stop-loss,-41.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-17,14:30,PUT,26200,26192.01,28,26180.0,gann-trail,12.01,0.43,6 runs confirmed,PUT buy (resistance trade)
++2026-11-17,15:00,PUT,26100,26098.71,26,26015.0,gann-trail,83.71,3.22,6 runs confirmed,PUT buy (resistance trade)
++2026-11-18,09:39,PUT,26000,25993.43,25.0,26018.43,stop-loss,-25.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-18,10:45,PUT,26000,25989.06,32,25935.0,gann-trail,54.06,1.69,6 runs confirmed,PUT buy (resistance trade)
++2026-11-18,12:03,PUT,25600,25587.58,53,25587.0,sideways,0.58,0.01,6 runs confirmed,PUT buy (resistance trade)
++2026-11-18,12:33,PUT,25600,25594.07,25.0,25535.0,gann-trail,59.07,2.36,6 runs confirmed,PUT buy (resistance trade)
++2026-11-18,13:39,PUT,25600,25599.67,25.0,25624.67,stop-loss,-25.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-18,14:30,PUT,25600,25585.07,31,25535.0,gann-trail,50.07,1.62,4 runs confirmed,PUT buy (resistance trade)
++2026-11-18,14:48,PUT,25500,25490.01,30,25455.0,gann-trail,35.01,1.17,6 runs confirmed,PUT buy (resistance trade)
++2026-11-19,11:24,PUT,25700,25688.17,75,25680.0,gann-trail,8.17,0.11,6 runs confirmed,PUT buy (resistance trade)
++2026-11-19,12:21,PUT,25600,25599.17,25.0,25598.72,sideways,0.45,0.02,6 runs confirmed,PUT buy (resistance trade)
++2026-11-19,13:06,PUT,25600,25590.12,25.0,25564.69,sideways,25.43,1.02,6 runs confirmed,PUT buy (resistance trade)
++2026-11-19,13:39,PUT,25500,25495.67,64,25440.0,gann-trail,55.67,0.87,6 runs confirmed,PUT buy (resistance trade)
++2026-11-19,14:36,CALL,25500,25504.75,57,25520.0,gann-trail,15.25,0.27,6 runs confirmed,CALL buy (support trade)
++2026-11-19,15:00,CALL,25600,25614.05,65,25603.68,time-exit,-10.37,-0.16,4 runs confirmed,CALL buy (support trade)
++2026-11-20,09:54,PUT,25600,25595.03,25.0,25540.0,gann-trail,55.03,2.2,6 runs confirmed,PUT buy (resistance trade)
++2026-11-20,10:48,PUT,25500,25486.0,53,25460.0,gann-trail,26.0,0.49,6 runs confirmed,PUT buy (resistance trade)
++2026-11-20,14:42,PUT,25500,25499.16,37,25519.66,time-exit,-20.5,-0.55,6 runs confirmed,PUT buy (resistance trade)
++2026-11-23,09:42,PUT,25500,25494.35,26,25497.24,sideways,-2.89,-0.11,6 runs confirmed,PUT buy (resistance trade)
++2026-11-23,11:03,PUT,25400,25399.09,27,25380.0,gann-trail,19.09,0.71,6 runs confirmed,PUT buy (resistance trade)
++2026-11-23,12:21,PUT,25200,25195.26,25.0,25203.7,sideways,-8.44,-0.34,6 runs confirmed,PUT buy (resistance trade)
++2026-11-23,14:42,PUT,25200,25194.16,25.0,25219.16,stop-loss,-25.0,-1.0,4 runs confirmed,PUT buy (resistance trade)
++2026-11-23,14:54,PUT,25200,25196.28,28,25183.97,sideways,12.31,0.44,4 runs confirmed,PUT buy (resistance trade)
++2026-11-24,09:27,CALL,25200,25211.93,39,25240.0,gann-trail,28.07,0.72,4 runs confirmed,CALL buy (support trade)
++2026-11-24,10:39,PUT,25200,25197.09,67,25200.61,sideways,-3.52,-0.05,6 runs confirmed,PUT buy (resistance trade)
++2026-11-24,11:00,PUT,25200,25190.36,25.0,25085.0,gann-trail,105.36,4.21,6 runs confirmed,PUT buy (resistance trade)
++2026-11-24,13:51,PUT,25100,25091.1,25.0,25085.0,gann-trail,6.1,0.24,4 runs confirmed,PUT buy (resistance trade)
++2026-11-24,14:54,PUT,25100,25085.13,25.0,25085.0,gann-trail,0.13,0.01,6 runs confirmed,PUT buy (resistance trade)
++2026-11-25,10:51,PUT,25000,24991.96,62,24985.11,sideways,6.85,0.11,6 runs confirmed,PUT buy (resistance trade)
++2026-11-25,11:33,PUT,25000,24999.83,38,24993.37,sideways,6.46,0.17,6 runs confirmed,PUT buy (resistance trade)
++2026-11-25,13:48,PUT,24900,24895.73,47,24835.0,gann-trail,60.73,1.29,6 runs confirmed,PUT buy (resistance trade)
++2026-11-25,14:18,PUT,24800,24788.59,56,24755.0,gann-trail,33.59,0.6,6 runs confirmed,PUT buy (resistance trade)
++2026-11-25,14:51,PUT,24700,24691.99,40,24731.99,stop-loss,-40.0,-1.0,4 runs confirmed,PUT buy (resistance trade)
++2026-11-26,09:36,PUT,24800,24795.72,35,24715.0,gann-trail,80.72,2.31,4 runs confirmed,PUT buy (resistance trade)
++2026-11-26,10:00,PUT,24700,24697.12,27,24635.0,gann-trail,62.12,2.3,6 runs confirmed,PUT buy (resistance trade)
++2026-11-26,10:57,PUT,24600,24590.65,48,24638.65,stop-loss,-48.0,-1.0,6 runs confirmed,PUT buy (resistance trade)
++2026-11-26,11:54,PUT,24500,24489.67,26,24480.0,gann-trail,9.67,0.37,6 runs confirmed,PUT buy (resistance trade)
++2026-11-26,12:21,PUT,24400,24388.25,35,24385.09,sideways,3.16,0.09,6 runs confirmed,PUT buy (resistance trade)
++2026-11-26,14:03,PUT,24400,24397.65,28,24425.65,stop-loss,-28.0,-1.0,4 runs confirmed,PUT buy (resistance trade)
++2026-11-26,14:51,PUT,24400,24388.6,29,24349.17,sideways,39.43,1.36,6 runs confirmed,PUT buy (resistance trade)
+diff --git a/backtest_trades_price.csv b/backtest_trades_price.csv
+new file mode 100644
+index 0000000..7be3ff0
+--- /dev/null
++++ b/backtest_trades_price.csv
+@@ -0,0 +1,80 @@
++date,time,direction,level,entry,sl_points,exit,reason,points,r,signal,setup
++2026-11-18,09:25,PUT,25300,25293.95,83.8,25293.95,stop-loss,0.0,0.0,price-only,cross-below
++2026-11-18,10:00,CALL,25300,25301.95,41.2,25301.95,target-trail,0.0,0.0,price-only,cross-above+retrace
++2026-11-18,12:35,PUT,25200,25191.55,25.0,25191.55,stop-loss,0.0,0.0,price-only,cross-below
++2026-11-18,15:00,PUT,25200,25198.2,25.0,25223.2,stop-loss,-25.0,-1.0,price-only,cross-below
++2026-11-19,10:55,PUT,25300,25292.85,31.0,25323.85,stop-loss,-31.0,-1.0,price-only,cross-below
++2026-11-20,09:45,CALL,25500,25506.75,48.05,25647.0,sideways,140.25,2.92,price-only,cross-above+retrace
++2026-11-20,13:20,PUT,25700,25695.1,26.15,25721.25,stop-loss,-26.15,-1.0,price-only,cross-below
++2026-11-23,09:25,PUT,25700,25675.25,117.45,25675.25,target-trail,0.0,0.0,price-only,cross-below
++2026-11-23,09:35,CALL,25600,25685.95,149.35,25536.6,stop-loss,-149.35,-1.0,price-only,cross-above+retrace
++2026-11-23,11:35,PUT,25600,25572.45,49.85,25572.45,target-trail,0.0,0.0,price-only,cross-below
++2026-11-23,12:45,PUT,25500,25495.65,31.65,25495.65,target-trail,0.0,0.0,price-only,cross-below
++2026-11-23,14:50,PUT,25400,25374.9,31.65,25366.4,time-exit,8.5,0.27,price-only,cross-below
++2026-11-25,10:20,PUT,25800,25786.45,48.5,25834.95,stop-loss,-48.5,-1.0,price-only,cross-below
++2026-11-25,12:00,PUT,25900,25896.5,25.0,25899.7,sideways,-3.2,-0.13,price-only,cross-below
++2026-11-25,12:35,PUT,25800,25784.35,59.35,25784.35,target-trail,0.0,0.0,price-only,cross-below
++2026-11-25,13:05,PUT,25700,25665.05,66.65,25731.7,stop-loss,-66.65,-1.0,price-only,cross-below
++2026-11-26,09:35,PUT,25800,25796.4,44.35,25796.4,target-trail,0.0,0.0,price-only,cross-below
++2026-11-26,11:25,PUT,25900,25890.0,32.15,25922.15,stop-loss,-32.15,-1.0,price-only,cross-below
++2026-11-26,12:50,PUT,25900,25895.95,25.0,25920.95,stop-loss,-25.0,-1.0,price-only,cross-below
++2026-11-26,14:50,PUT,25900,25891.7,44.65,25898.0,sideways,-6.3,-0.14,price-only,cross-below
++2026-11-27,10:30,PUT,25800,25768.7,37.9,25666.15,sideways,102.55,2.71,price-only,cross-below
++2026-11-27,15:00,PUT,25600,25597.4,32.65,25593.85,sideways,3.55,0.11,price-only,cross-below
++2026-11-30,10:00,PUT,25800,25784.1,36.4,25784.1,target-trail,0.0,0.0,price-only,cross-below
++2026-12-01,09:45,PUT,26000,25997.05,46.7,25885.75,sideways,111.3,2.38,price-only,cross-below
++2026-12-01,12:05,CALL,25900,25923.95,46.65,25894.4,sideways,-29.55,-0.63,price-only,cross-above+retrace
++2026-12-01,13:20,PUT,25900,25898.1,25.0,25923.1,stop-loss,-25.0,-1.0,price-only,cross-below
++2026-12-01,13:45,PUT,25900,25882.85,28.7,25911.55,stop-loss,-28.7,-1.0,price-only,cross-below
++2026-12-01,14:15,PUT,25900,25896.75,25.0,25896.75,target-trail,0.0,0.0,price-only,cross-below
++2026-12-02,09:25,PUT,25700,25655.45,48.05,25655.45,target-trail,0.0,0.0,price-only,cross-below
++2026-12-02,10:35,PUT,25600,25599.7,25.0,25599.7,stop-loss,0.0,0.0,price-only,cross-below
++2026-12-02,11:35,PUT,25600,25599.85,25.0,25558.35,sideways,41.5,1.66,price-only,cross-below
++2026-12-02,14:00,PUT,25600,25597.6,25.0,25622.6,stop-loss,-25.0,-1.0,price-only,cross-below
++2026-12-02,14:55,PUT,25600,25592.85,32.75,25597.85,time-exit,-5.0,-0.15,price-only,cross-below
++2026-12-03,09:40,PUT,25700,25687.5,50.1,25604.6,sideways,82.9,1.65,price-only,cross-below
++2026-12-03,10:20,PUT,25600,25599.1,25.0,25624.1,stop-loss,-25.0,-1.0,price-only,cross-below
++2026-12-03,10:30,PUT,25600,25585.9,34.75,25620.65,stop-loss,-34.75,-1.0,price-only,cross-below
++2026-12-03,11:35,PUT,25600,25591.2,40.05,25591.2,target-trail,0.0,0.0,price-only,cross-below
++2026-12-03,12:40,PUT,25500,25498.2,33.0,25531.2,stop-loss,-33.0,-1.0,price-only,cross-below
++2026-12-03,13:35,CALL,25600,25603.0,25.0,25578.0,stop-loss,-25.0,-1.0,price-only,cross-above+retrace
++2026-12-03,14:00,CALL,25600,25615.6,45.9,25569.7,stop-loss,-45.9,-1.0,price-only,cross-above+retrace
++2026-12-04,09:40,PUT,25600,25593.45,31.45,25624.9,stop-loss,-31.45,-1.0,price-only,cross-below
++2026-12-04,10:00,PUT,25600,25505.9,164.15,25670.05,stop-loss,-164.15,-1.0,price-only,cross-below
++2026-12-04,10:20,PUT,25700,25690.5,47.15,25737.65,stop-loss,-47.15,-1.0,price-only,cross-below
++2026-12-04,11:55,PUT,25700,25695.65,25.0,25695.65,target-trail,0.0,0.0,price-only,cross-below
++2026-12-04,12:05,PUT,25700,25687.4,40.5,25727.9,stop-loss,-40.5,-1.0,price-only,cross-below
++2026-12-04,14:20,PUT,25700,25683.45,30.2,25713.65,stop-loss,-30.2,-1.0,price-only,cross-below
++2026-12-07,12:15,PUT,25700,25694.45,43.1,25737.55,stop-loss,-43.1,-1.0,price-only,cross-below
++2026-12-08,10:55,PUT,26100,26090.2,26.0,26090.2,target-trail,0.0,0.0,price-only,cross-below
++2026-12-08,11:10,PUT,26100,26094.45,25.0,26119.45,stop-loss,-25.0,-1.0,price-only,cross-below
++2026-12-08,11:50,PUT,26100,26072.1,39.3,26032.65,sideways,39.45,1.0,price-only,cross-below
++2026-12-08,13:15,PUT,26000,25987.05,64.3,25971.2,sideways,15.85,0.25,price-only,cross-below
++2026-12-09,09:55,PUT,26000,25979.6,33.9,25925.65,sideways,53.95,1.59,price-only,cross-below
++2026-12-09,10:45,PUT,25900,25893.0,25.0,25918.0,stop-loss,-25.0,-1.0,price-only,cross-below
++2026-12-09,13:10,PUT,25900,25899.15,25.0,25899.15,stop-loss,0.0,0.0,price-only,cross-below
++2026-12-10,09:50,PUT,25900,25876.95,30.55,25907.5,stop-loss,-30.55,-1.0,price-only,cross-below
++2026-12-10,10:15,PUT,25900,25875.4,44.95,25868.2,sideways,7.2,0.16,price-only,cross-below
++2026-12-10,13:30,PUT,25800,25796.1,25.0,25760.35,time-exit,35.75,1.43,price-only,cross-below
++2026-12-11,09:40,CALL,25700,25711.85,32.85,25679.0,stop-loss,-32.85,-1.0,price-only,cross-above+retrace
++2026-12-11,11:55,PUT,25700,25690.9,25.0,25715.9,stop-loss,-25.0,-1.0,price-only,cross-below
++2026-12-11,12:35,CALL,25800,25814.2,48.9,25887.55,sideways,73.35,1.5,price-only,cross-above+retrace
++2026-12-11,14:30,PUT,25900,25886.5,28.4,25914.9,stop-loss,-28.4,-1.0,price-only,cross-below
++2026-12-14,09:35,PUT,25900,25894.7,39.95,25934.65,stop-loss,-39.95,-1.0,price-only,cross-below
++2026-12-14,10:40,PUT,25900,25894.7,25.0,25894.7,stop-loss,0.0,0.0,price-only,cross-below
++2026-12-15,09:45,PUT,25900,25886.3,30.95,25895.5,sideways,-9.2,-0.3,price-only,cross-below
++2026-12-15,11:35,PUT,25900,25895.8,25.0,25882.65,sideways,13.15,0.53,price-only,cross-below
++2026-12-15,12:20,PUT,25900,25898.85,25.0,25923.85,stop-loss,-25.0,-1.0,price-only,cross-below
++2026-12-16,09:35,PUT,25800,25751.05,62.95,25751.05,stop-loss,0.0,0.0,price-only,cross-below
++2026-12-16,10:50,PUT,25800,25786.85,25.0,25786.85,target-trail,0.0,0.0,price-only,cross-below
++2026-12-16,12:25,PUT,25700,25691.05,25.0,25693.0,sideways,-1.95,-0.08,price-only,cross-below
++2026-12-16,13:30,PUT,25700,25696.2,32.35,25706.4,sideways,-10.2,-0.32,price-only,cross-below
++2026-12-16,13:55,PUT,25700,25691.65,25.0,25653.2,time-exit,38.45,1.54,price-only,cross-below
++2026-12-17,09:30,PUT,25500,25484.3,74.9,25559.2,stop-loss,-74.9,-1.0,price-only,cross-below
++2026-12-17,10:50,PUT,25600,25593.7,25.65,25593.7,stop-loss,0.0,0.0,price-only,cross-below
++2026-12-17,13:30,PUT,25600,25593.3,28.65,25621.95,stop-loss,-28.65,-1.0,price-only,cross-below
++2026-12-21,09:35,PUT,25600,25595.7,29.65,25625.35,stop-loss,-29.65,-1.0,price-only,cross-below
++2026-12-21,10:00,PUT,25600,25593.85,30.1,25593.85,stop-loss,0.0,0.0,price-only,cross-below
++2026-12-21,11:25,PUT,25600,25589.2,25.0,25587.7,sideways,1.5,0.06,price-only,cross-below
++2026-12-22,11:15,PUT,25400,25394.65,29.3,25371.2,sideways,23.45,0.8,price-only,cross-below
++2026-12-22,12:30,PUT,25300,25291.35,25.0,25316.35,stop-loss,-25.0,-1.0,price-only,cross-below
+diff --git a/main.py b/main.py
+index d4ae8f4..cdb7f98 100644
+--- a/main.py
++++ b/main.py
+@@ -7,6 +7,7 @@ from flask import (Flask, g, jsonify, redirect, render_template, request,
+                    session, url_for)
+ from markupsafe import escape
+ import dataparser as dp
++import oi_structure as oi
+ from upstox_client import UpstoxClient, UpstoxError, upstox
+ 
+ app = Flask(__name__, template_folder="")
+@@ -46,7 +47,7 @@ def handle_data_provider_error(error):
+   title = ("Live Upstox data is temporarily unavailable."
+            if isinstance(error, dp.UpstoxDataError)
+            else "Live market data is temporarily unavailable.")
+-  if request.path.startswith(("/quotes", "/snapshot/", "/pcr/")):
++  if request.path.startswith(("/quotes", "/snapshot/", "/pcr/", "/oi/")):
+     return jsonify({"error": str(error)}), 503
+   return (
+       "<div style='padding:20px; color:#7a1f1f; background:#ffe8e8; "
+@@ -157,6 +158,50 @@ def upstox_disconnect():
+     dp.reset_upstox_context(context_token)
+ 
+ 
++
++@app.route("/oi/structure")
++def oi_structure_payload():
++  """OI Structure tab ka data: three-strike verdict, difference,
++  change in difference, runs, ladder, Gann + 100 levels."""
++  try:
++    center = request.args.get("center")
++    center_value = float(center) if center not in (None, "") else None
++  except ValueError:
++    center_value = None
++  try:
++    bucket = int(request.args.get("bucket") or 3)
++  except ValueError:
++    bucket = 3
++  payload = oi.structure(
++      request.args.get("index") or "NIFTY",
++      center=center_value,
++      bucket_minutes=bucket,
++      day=request.args.get("date") or None,
++      at=request.args.get("time") or None,
++  )
++  return jsonify(payload)
++
++
++@app.route("/oi/history/<index>/<day>")
++def oi_history_payload(index, day):
++  return jsonify(oi.history(index.upper(), day))
++
++
++@app.route("/oi/levels/<index>")
++def oi_levels_payload(index):
++  """Chart ke levels (Pine indicator ke same formula) + spot."""
++  index = index.upper()
++  value, _ = dp._provider_index_value(index)
++  return jsonify({
++      "index": index,
++      "spot": round(value, 2),
++      "hundred": oi.hundred_levels(value),
++      "gann": oi.gann_levels(value),
++      "sample_seconds": oi.SAMPLE_SECONDS,
++  })
++
++
++
+ # Route to fetch and display put-call ratio
+ @app.route('/pcr/<index>')
+ def get_pcr(index):
+@@ -186,6 +231,12 @@ def get_banknifty(index):
+   return data
+ 
+ 
++# Background sampler: "change in difference" ke liye purane buckets chahiye.
++# gunicorn 1 worker chalata hai, isliye ek hi thread banta hai.
++if os.environ.get("LOCA_UNDER_TEST") != "1":
++  oi.ensure_sampler()
++
++
+ # Main function to run the Flask app
+ if __name__ == '__main__':
+   host = os.environ.get('LOCA_HOST', '0.0.0.0')
+diff --git a/oi_panel.html b/oi_panel.html
+new file mode 100644
+index 0000000..e3076c7
+--- /dev/null
++++ b/oi_panel.html
+@@ -0,0 +1,883 @@
++{# OI Structure tab — video 1 (1:05:05) + video 2 (41:38) ke rules ke hisaab se:
++   chhat/farsh (call/put writer), difference = scorecard, change in difference =
++   ek over (3 min) ka score, dot ball / 1 run x3 / 4 runs x2 / 6 runs x1,
++   trade sirf 100-level par, retracement 15-50, SL 25, Gann trailing, sideways exit. #}
++<style>
++    #app-tabs {
++        display: flex;
++        gap: 6px;
++        padding: 8px 12px 0;
++        max-width: 1500px;
++        margin: 0 auto;
++        flex-wrap: wrap;
++    }
++
++    .app-tab {
++        padding: 8px 16px;
++        border: 1px solid rgba(255, 255, 255, 0.25);
++        border-bottom: none;
++        border-radius: 8px 8px 0 0;
++        background: rgba(0, 0, 0, 0.18);
++        color: #eaf7f6;
++        font-size: 0.95rem;
++        font-weight: 700;
++        cursor: pointer;
++    }
++
++    .app-tab.active {
++        background: #0f1420;
++        border-color: #6c5ce7;
++        color: #fff;
++        box-shadow: inset 0 3px 0 #6c5ce7;
++    }
++
++    #oi-structure {
++        --oi-bg: #0f1420;
++        --oi-panel: #171d2b;
++        --oi-panel2: #1d2536;
++        --oi-line: #2a3348;
++        --oi-text: #e6ecf5;
++        --oi-muted: #93a1bb;
++        --oi-purple: #6c5ce7;
++        --oi-green: #2ecc71;
++        --oi-red: #e74c3c;
++        --oi-amber: #f5a623;
++        background: var(--oi-bg);
++        color: var(--oi-text);
++        border: 1px solid var(--oi-line);
++        border-radius: 0 8px 8px 8px;
++        padding: 14px;
++        max-width: 1500px;
++        margin: 0 auto 24px;
++        font-family: "Segoe UI", Roboto, system-ui, sans-serif;
++        font-size: 0.85rem;
++    }
++
++    #oi-structure * { box-sizing: border-box; }
++
++    .oi-bar {
++        display: flex;
++        flex-wrap: wrap;
++        gap: 8px;
++        align-items: center;
++        margin-bottom: 12px;
++    }
++
++    .oi-chip {
++        padding: 6px 12px;
++        border-radius: 6px;
++        border: 1px solid var(--oi-line);
++        background: var(--oi-panel2);
++        color: var(--oi-text);
++        font-weight: 700;
++        cursor: pointer;
++    }
++
++    .oi-chip.active {
++        border-color: var(--oi-purple);
++        background: rgba(108, 92, 231, 0.25);
++    }
++
++    .oi-bar select,
++    .oi-bar input {
++        padding: 5px 8px;
++        border-radius: 6px;
++        border: 1px solid var(--oi-line);
++        background: var(--oi-panel2);
++        color: var(--oi-text);
++        font-weight: 600;
++    }
++
++    .oi-bar label {
++        color: var(--oi-muted);
++        font-size: 0.78rem;
++        display: inline-flex;
++        align-items: center;
++        gap: 5px;
++    }
++
++    .oi-status {
++        margin-left: auto;
++        text-align: right;
++        font-size: 0.78rem;
++        color: var(--oi-muted);
++        line-height: 1.35;
++    }
++
++    .oi-status b { color: var(--oi-amber); }
++
++    .oi-grid {
++        display: grid;
++        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
++        gap: 12px;
++        margin-bottom: 12px;
++    }
++
++    .oi-card {
++        background: var(--oi-panel);
++        border: 1px solid var(--oi-line);
++        border-radius: 8px;
++        padding: 10px 12px;
++    }
++
++    .oi-card h3 {
++        margin: 0 0 8px;
++        font-size: 0.76rem;
++        letter-spacing: 0.08em;
++        text-transform: uppercase;
++        color: var(--oi-muted);
++        font-weight: 700;
++    }
++
++    .oi-spot {
++        font-size: 1.9rem;
++        font-weight: 800;
++        line-height: 1.1;
++    }
++
++    .oi-kv {
++        display: grid;
++        grid-template-columns: 1fr auto;
++        gap: 3px 10px;
++        font-size: 0.82rem;
++    }
++
++    .oi-kv span:nth-child(odd) { color: var(--oi-muted); }
++    .oi-kv span:nth-child(even) { text-align: right; font-weight: 700; }
++
++    table.oi-table {
++        width: 100%;
++        border-collapse: collapse;
++        font-variant-numeric: tabular-nums;
++    }
++
++    table.oi-table th,
++    table.oi-table td {
++        padding: 4px 6px;
++        border: 1px solid var(--oi-line);
++        text-align: right;
++        white-space: nowrap;
++    }
++
++    table.oi-table th {
++        background: var(--oi-panel2);
++        color: var(--oi-muted);
++        font-size: 0.7rem;
++        text-transform: uppercase;
++        letter-spacing: 0.04em;
++    }
++
++    table.oi-table td.call { background: rgba(231, 76, 60, 0.13); }
++    table.oi-table td.put { background: rgba(46, 204, 113, 0.13); }
++    table.oi-table th.call { color: #ff9f95; }
++    table.oi-table th.put { color: #7ce6a4; }
++
++    table.oi-table tr.oi-total td {
++        font-weight: 800;
++        background: rgba(108, 92, 231, 0.15);
++    }
++
++    .oi-wrap { overflow-x: auto; }
++
++    .oi-badge {
++        display: inline-block;
++        padding: 2px 8px;
++        border-radius: 20px;
++        font-size: 0.72rem;
++        font-weight: 800;
++        white-space: nowrap;
++    }
++
++    .oi-support { background: rgba(46, 204, 113, 0.22); color: #7ce6a4; }
++    .oi-resistance { background: rgba(231, 76, 60, 0.22); color: #ff9f95; }
++    .oi-neutral { background: rgba(147, 161, 187, 0.2); color: #c7d2e5; }
++    .oi-atm td { box-shadow: inset 2px 0 0 var(--oi-amber); }
++
++    .oi-pos { color: #7ce6a4; }
++    .oi-neg { color: #ff9f95; }
++
++    .oi-run {
++        font-weight: 800;
++        border-radius: 4px;
++        padding: 1px 6px;
++    }
++
++    .oi-run-dot { background: rgba(147, 161, 187, 0.2); color: #c7d2e5; }
++    .oi-run-one { background: rgba(52, 152, 219, 0.25); color: #7fc4f2; }
++    .oi-run-four { background: rgba(245, 166, 35, 0.25); color: #ffc466; }
++    .oi-run-six { background: rgba(46, 204, 113, 0.28); color: #7ce6a4; }
++    .oi-run-ready { outline: 1px solid #7ce6a4; }
++
++    .oi-heat-pos-1 { background: rgba(46, 204, 113, 0.10); }
++    .oi-heat-pos-2 { background: rgba(46, 204, 113, 0.22); }
++    .oi-heat-pos-3 { background: rgba(46, 204, 113, 0.38); }
++    .oi-heat-neg-1 { background: rgba(231, 76, 60, 0.10); }
++    .oi-heat-neg-2 { background: rgba(231, 76, 60, 0.22); }
++    .oi-heat-neg-3 { background: rgba(231, 76, 60, 0.38); }
++
++    .oi-check {
++        display: grid;
++        grid-template-columns: 18px 1fr;
++        gap: 4px 8px;
++        font-size: 0.8rem;
++        margin: 0;
++        padding: 0;
++        list-style: none;
++    }
++
++    .oi-check li { display: contents; }
++
++    .oi-check .mark {
++        font-weight: 800;
++        text-align: center;
++    }
++
++    .oi-check .ok .mark { color: var(--oi-green); }
++    .oi-check .warn .mark { color: var(--oi-amber); }
++    .oi-check .fail .mark { color: var(--oi-red); }
++
++    .oi-note {
++        color: var(--oi-muted);
++        font-size: 0.75rem;
++        margin-top: 6px;
++        line-height: 1.4;
++    }
++
++    .oi-legend {
++        display: flex;
++        gap: 10px;
++        flex-wrap: wrap;
++        font-size: 0.72rem;
++        color: var(--oi-muted);
++        margin-top: 6px;
++    }
++
++    .oi-error {
++        color: #ff9f95;
++        background: rgba(231, 76, 60, 0.12);
++        border: 1px solid rgba(231, 76, 60, 0.4);
++        border-radius: 6px;
++        padding: 8px 10px;
++        margin-bottom: 10px;
++        font-size: 0.82rem;
++    }
++
++    .oi-plan-direction {
++        font-size: 1.05rem;
++        font-weight: 800;
++        margin: 6px 0 4px;
++    }
++
++    .oi-plan-row {
++        display: grid;
++        grid-template-columns: 1fr auto;
++        gap: 3px 10px;
++        font-size: 0.82rem;
++    }
++
++    .oi-plan-row span:nth-child(odd) { color: var(--oi-muted); }
++    .oi-plan-row span:nth-child(even) { font-weight: 700; text-align: right; }
++
++    .oi-exits {
++        margin: 6px 0 0;
++        padding-left: 16px;
++        font-size: 0.78rem;
++        color: #ffc466;
++    }
++
++    .oi-exits li { margin-bottom: 2px; }
++</style>
++
++<section id="oi-structure">
++    <div class="oi-bar">
++        <button class="oi-chip active" data-oi-index="NIFTY" type="button">NIFTY</button>
++        <button class="oi-chip" data-oi-index="BANKNIFTY" type="button">BANKNIFTY</button>
++        <button class="oi-chip" data-oi-index="FINNIFTY" type="button">FINNIFTY</button>
++        <button class="oi-chip" data-oi-index="SENSEX" type="button">SENSEX</button>
++
++        <label>Bucket / over
++            <select id="oi-bucket">
++                <option value="1">1 min</option>
++                <option value="2">2 min</option>
++                <option value="3" selected>3 min (video)</option>
++                <option value="5">5 min</option>
++                <option value="10">10 min</option>
++            </select>
++        </label>
++        <label>Three strikes
++            <select id="oi-center"><option value="">ATM</option></select>
++        </label>
++        <label>Numbers
++            <select id="oi-numbers">
++                <option value="lakh" selected>Lakh / Crore</option>
++                <option value="full">Full digits</option>
++            </select>
++        </label>
++        <label>Practice date
++            <input id="oi-date" type="date" />
++        </label>
++        <label>Time
++            <input id="oi-time" type="time" />
++        </label>
++        <button class="oi-chip" id="oi-reload" type="button">Refresh</button>
++        <button class="oi-chip" id="oi-live" type="button">Back to live</button>
++
++        <div class="oi-status" id="oi-status">Loading OI structure…</div>
++    </div>
++
++    <div id="oi-error" class="oi-error" hidden></div>
++
++    <div class="oi-grid">
++        <div class="oi-card">
++            <h3 id="oi-index-title">NIFTY spot</h3>
++            <div class="oi-spot" id="oi-spot">—</div>
++            <div class="oi-kv" id="oi-spot-kv"></div>
++        </div>
++
++        <div class="oi-card">
++            <h3>Key levels (OI based)</h3>
++            <div class="oi-kv" id="oi-keylevels"></div>
++            <div class="oi-note">
++                Chhat (छत) = call writers = resistance = red.
++                Farsh (फर्श) = put writers = support = green.
++            </div>
++        </div>
++
++        <div class="oi-card">
++            <h3>Trade plan (video 1 rules)</h3>
++            <div id="oi-plan-head" class="oi-badge oi-neutral">—</div>
++            <div class="oi-plan-direction" id="oi-plan-direction">—</div>
++            <div class="oi-note" id="oi-plan-reason" style="margin-top:0;"></div>
++            <div class="oi-plan-row" id="oi-plan-kv" style="margin-top:8px;"></div>
++            <ul class="oi-exits" id="oi-plan-exits"></ul>
++        </div>
++    </div>
++
++    <div class="oi-card" style="margin-bottom:12px;">
++        <h3>Checklist — candle + data match, level, confirmation</h3>
++        <ul class="oi-check" id="oi-setup"></ul>
++    </div>
++
++    <div class="oi-card" style="margin-bottom:12px;">
++        <h3>Three strike range — verdict</h3>
++        <div class="oi-wrap">
++            <table class="oi-table" id="oi-three">
++                <thead>
++                    <tr>
++                        <th>Strike</th>
++                        <th class="call">Call OI chg (chhat)</th>
++                        <th class="put">Put OI chg (farsh)</th>
++                        <th>Difference</th>
++                        <th>Verdict</th>
++                    </tr>
++                </thead>
++                <tbody></tbody>
++            </table>
++        </div>
++        <div class="oi-note" id="oi-three-note">
++            Difference = Put OI change − Call OI change (scorecard: kaun kitne "runs" aage).
++            Positive → farsh aage (bullish), negative → chhat aage (bearish).
++        </div>
++    </div>
++
++    <div class="oi-card" style="margin-bottom:12px;">
++        <h3>Change in OI — intraday (har bucket = ek over)</h3>
++        <div class="oi-wrap">
++            <table class="oi-table" id="oi-intraday">
++                <thead></thead>
++                <tbody></tbody>
++            </table>
++        </div>
++        <div class="oi-legend">
++            <span class="oi-run oi-run-dot">dot ball &lt; 1L → skip</span>
++            <span class="oi-run oi-run-one">1 run 1–5L, 3 baar</span>
++            <span class="oi-run oi-run-four">4 runs 5–15L, 2 baar</span>
++            <span class="oi-run oi-run-six">6 runs &gt; 15L, 1 baar</span>
++            <span>Runs = change in difference ka score (same colour, lagatar).</span>
++        </div>
++    </div>
++
++    <div class="oi-grid">
++        <div class="oi-card">
++            <h3>Strike ladder</h3>
++            <div class="oi-wrap">
++                <table class="oi-table" id="oi-ladder">
++                    <thead>
++                        <tr>
++                            <th>SP</th>
++                            <th class="call">Call chg</th>
++                            <th class="put">Put chg</th>
++                            <th>Net OI chg</th>
++                            <th>Net OI</th>
++                            <th class="call">Call vol</th>
++                            <th class="put">Put vol</th>
++                            <th>Verdict</th>
++                        </tr>
++                    </thead>
++                    <tbody></tbody>
++                </table>
++            </div>
++        </div>
++
++        <div class="oi-card">
++            <h3>Chart levels (Pine: RSLEVEL – Gann Levels)</h3>
++            <div class="oi-kv" id="oi-levels-kv"></div>
++            <div class="oi-wrap" style="max-height:320px; overflow-y:auto; margin-top:8px;">
++                <table class="oi-table" id="oi-levels">
++                    <thead>
++                        <tr><th>Level</th><th>Type</th><th>Gap (pts)</th></tr>
++                    </thead>
++                    <tbody></tbody>
++                </table>
++            </div>
++            <div class="oi-note">
++                Trade sirf 100-interval level par (beech me nahi). Trail Gann levels par —
++                chart par bhi yahi formula: (√price ± n·0.25)², 5 par round.
++            </div>
++        </div>
++    </div>
++</section>
++
++<script>
++    (function () {
++        "use strict";
++
++        var state = {
++            index: "NIFTY",
++            bucket: "3",
++            center: "",
++            numbers: "lakh",
++            date: "",
++            time: "",
++            request: null,
++            timer: null,
++            began: false
++        };
++
++        function fmt(value) {
++            if (value === null || value === undefined || value === "") {
++                return "—";
++            }
++            return Number(value).toLocaleString("en-IN");
++        }
++
++        // Video: numbers lakh/crore me padho (260 = 2 crore 60 lakh).
++        function money(value) {
++            if (value === null || value === undefined || value === "") {
++                return "—";
++            }
++            var number = Number(value) || 0;
++            if (state.numbers === "full") {
++                return number.toLocaleString("en-IN");
++            }
++            var magnitude = Math.abs(number);
++            if (magnitude >= 10000000) {
++                return (number / 10000000).toFixed(2) + " Cr";
++            }
++            if (magnitude >= 100000) {
++                return (number / 100000).toFixed(magnitude >= 1000000 ? 0 : 1) + " L";
++            }
++            return number.toLocaleString("en-IN");
++        }
++
++        function signedMoney(value) {
++            var number = Number(value) || 0;
++            var cls = number > 0 ? "oi-pos" : number < 0 ? "oi-neg" : "";
++            return '<span class="' + cls + '">' + money(number) + "</span>";
++        }
++
++        function heatClass(value) {
++            var magnitude = Math.abs(Number(value) || 0);
++            var steps = magnitude >= 1500000 ? 3 : magnitude >= 500000 ? 2 : magnitude >= 100000 ? 1 : 0;
++            if (!steps) {
++                return "";
++            }
++            return "oi-heat-" + (value > 0 ? "pos-" : "neg-") + steps;
++        }
++
++        function runBadge(row) {
++            var extra = "";
++            if (row.runs_level === "dot") {
++                extra = "";
++            } else if (row.confirmed) {
++                extra = " ✓";
++            } else if (row.confirm_need > 1) {
++                extra = " " + row.confirm_count + "/" + row.confirm_need;
++            }
++            var cls = "oi-run oi-run-" + row.runs_level + (row.confirmed ? " oi-run-ready" : "");
++            return '<span class="' + cls + '">' + row.runs_label + extra + "</span>";
++        }
++
++        function badge(side, text) {
++            return '<span class="oi-badge oi-' + (side === "support" ? "support" :
++                side === "resistance" ? "resistance" : "neutral") + '">' + text + "</span>";
++        }
++
++        function renderSpot(payload) {
++            document.getElementById("oi-index-title").textContent = payload.index + " spot";
++            document.getElementById("oi-spot").textContent = fmt(payload.spot);
++            var rows = [
++                ["ATM", fmt(payload.atm)],
++                ["Day high", fmt(payload.day_high)],
++                ["Day low", fmt(payload.day_low)],
++                ["Prev close", fmt(payload.prev_close)],
++                ["PCR (OI)", payload.key_levels.pcr],
++                ["Expiry", payload.expiry || "—"],
++                ["Source", payload.source || "—"],
++                ["Session", payload.session.morning_window
++                    ? "morning " + payload.session.window_label
++                    : (payload.session.minutes_since_open === null ? "closed" : "after window")]
++            ];
++            document.getElementById("oi-spot-kv").innerHTML = rows.map(function (row) {
++                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
++            }).join("");
++        }
++
++        function renderKeyLevels(payload) {
++            var levels = payload.key_levels;
++            var rows = [
++                ["Major resistance (chhat)", fmt(levels.major_resistance)],
++                ["Resistance 2", fmt(levels.resistance_2)],
++                ["Resistance", fmt(levels.resistance)],
++                ["Spot", fmt(payload.spot)],
++                ["Support", fmt(levels.support)],
++                ["Support 2", fmt(levels.support_2)],
++                ["Major support (farsh)", fmt(levels.major_support)]
++            ];
++            document.getElementById("oi-keylevels").innerHTML = rows.map(function (row) {
++                var highlight = row[0] === "Spot" ? ' style="color:#f5a623;"' : "";
++                return '<span style="color:#93a1bb;">' + row[0] + "</span><span" + highlight +
++                    ">" + row[1] + "</span>";
++            }).join("");
++        }
++
++        function renderTradePlan(payload) {
++            var plan = payload.trade_plan;
++            var head = document.getElementById("oi-plan-head");
++            head.textContent = plan.headline + " · " + plan.passed + "/" + plan.total + " checks";
++            head.className = "oi-badge " + (plan.trade_ready ? "oi-support" :
++                plan.headline === "WAIT" ? "oi-neutral" : "oi-resistance");
++
++            var direction = document.getElementById("oi-plan-direction");
++            direction.textContent = plan.direction;
++            direction.style.color = plan.direction.indexOf("PUT") === 0 ? "#ff9f95" :
++                plan.direction.indexOf("CALL") === 0 ? "#7ce6a4" : "#93a1bb";
++
++            document.getElementById("oi-plan-reason").textContent = plan.reason;
++
++            var kv = [];
++            if (plan.level) {
++                kv.push(["Nearest 100-level",
++                    fmt(plan.level.price) + " (" + (plan.gap_to_level >= 0 ? "+" : "") +
++                    Math.round(plan.gap_to_level) + " pts)"]);
++            }
++            if (plan.crossed_level) {
++                kv.push(["Level cross", fmt(plan.crossed_level.price)]);
++            }
++            if (plan.stop_loss && plan.stop_loss.price) {
++                kv.push(["Stop loss", fmt(plan.stop_loss.price) + " (" +
++                    Math.round(plan.stop_loss.points) + " pts)"]);
++            } else {
++                kv.push(["Stop loss", "25 pts (entry ke baad)"]);
++            }
++            (plan.targets || []).forEach(function (target) {
++                kv.push([target.label, fmt(target.price) + " · " + Math.round(target.points) + " pts"]);
++            });
++            kv.push(["Data direction", plan.data_sign + " · spot " +
++                (plan.spot_move >= 0 ? "+" : "") + Math.round(plan.spot_move) + " pts"]);
++            document.getElementById("oi-plan-kv").innerHTML = kv.map(function (row) {
++                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
++            }).join("") + '<span style="grid-column:1 / -1; color:#93a1bb; font-weight:400;">' +
++                plan.naked_buy + "</span>";
++
++            var exits = document.getElementById("oi-plan-exits");
++            exits.innerHTML = (plan.exit_warnings || []).map(function (item) {
++                return "<li>" + item + "</li>";
++            }).join("");
++        }
++
++        function renderSetup(payload) {
++            document.getElementById("oi-setup").innerHTML = payload.setup.items.map(function (item) {
++                return '<li class="' + (item.ok ? "ok" : "warn") + '"><span class="mark">' +
++                    (item.ok ? "✓" : "!") + "</span><span>" + item.label + " — " +
++                    item.detail + "</span></li>";
++            }).join("");
++        }
++
++        function renderThreeStrike(payload) {
++            var body = document.querySelector("#oi-three tbody");
++            var rows = payload.three_strike.rows.map(function (row) {
++                var atm = row.strike === payload.atm ? " oi-atm" : "";
++                return "<tr class='" + atm.trim() + "'><td>" + fmt(row.strike) + "</td>" +
++                    '<td class="call">' + signedMoney(row.call_chg) + "</td>" +
++                    '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
++                    '<td class="' + heatClass(row.delta) + '">' + signedMoney(row.delta) + "</td>" +
++                    "<td>" + badge(row.side, row.verdict) + "</td></tr>";
++            });
++            var totals = payload.three_strike.totals;
++            rows.push('<tr class="oi-total"><td>Total</td><td class="call">' +
++                signedMoney(totals.call_chg) + '</td><td class="put">' + signedMoney(totals.put_chg) +
++                '</td><td>' + signedMoney(totals.delta) + "</td><td>" +
++                badge(totals.verdict_side, totals.delta > 0 ? "Farsh aage" : "Chhat aage") +
++                "</td></tr>");
++            body.innerHTML = rows.join("");
++
++            var note = document.getElementById("oi-three-note");
++            note.innerHTML = "Difference = Put OI change − Call OI change. Positive → farsh " +
++                "(put writer) aage, negative → chhat (call writer) aage." +
++                (payload.window_centered ? "" :
++                    ' <span style="color:#ffc466;">Window ATM se shuru nahi ho raha — video: teen ' +
++                    'strike price spot ke aas-paas (ATM + 2) rakho.</span>');
++        }
++
++        function renderIntraday(payload) {
++            var table = document.getElementById("oi-intraday");
++            var head = table.querySelector("thead");
++            var body = table.querySelector("tbody");
++            var strikes = payload.three_strike.rows.map(function (row) { return row.strike; });
++            var headRow = "<tr><th>Time</th><th>Spot</th>";
++            strikes.forEach(function (strike) {
++                headRow += '<th class="call">' + fmt(strike) + " C</th>" +
++                    '<th class="put">' + fmt(strike) + " P</th>";
++            });
++            headRow += '<th class="call">Call OI chg</th><th class="put">Put OI chg</th>' +
++                "<th>Difference</th><th>Change in difference</th><th>Runs</th><th>Rev signal</th></tr>";
++            head.innerHTML = headRow;
++
++            var rows = payload.intraday.rows;
++            if (!rows.length) {
++                body.innerHTML = '<tr><td colspan="' + (strikes.length * 2 + 7) +
++                    '" style="text-align:center;color:#93a1bb;">Abhi ek bhi bucket record nahi hua. ' +
++                    "Sampler har " + payload.history.sample_seconds + "s par snapshot leta hai — " +
++                    "thodi der baad refresh karein.</td></tr>";
++                return;
++            }
++            body.innerHTML = rows.map(function (row) {
++                var cells = "<tr><td>" + row.time + "</td><td>" + fmt(row.spot) + "</td>";
++                strikes.forEach(function (strike, position) {
++                    var cell = (row.strikes && row.strikes[position]) || {};
++                    cells += '<td class="call">' + signedMoney(cell.call_chg || 0) + "</td>" +
++                        '<td class="put">' + signedMoney(cell.put_chg || 0) + "</td>";
++                });
++                cells += '<td class="call">' + signedMoney(row.call_chg) + "</td>" +
++                    '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
++                    '<td class="' + heatClass(row.difference) + '">' + signedMoney(row.difference) + "</td>" +
++                    '<td class="' + heatClass(row.change) + '">' + signedMoney(row.change) + "</td>" +
++                    "<td>" + runBadge(row) + "</td>" +
++                    "<td>" + (row.reversal
++                        ? badge(row.reversal === "BULLISH" ? "support" : "resistance", row.reversal)
++                        : '<span style="color:#93a1bb;">—</span>') + "</td></tr>";
++                return cells;
++            }).join("");
++        }
++
++        function renderLadder(payload) {
++            var body = document.querySelector("#oi-ladder tbody");
++            body.innerHTML = payload.ladder.map(function (row) {
++                return "<tr class='" + (row.atm ? "oi-atm" : "") + "'><td>" + fmt(row.strike) +
++                    '</td><td class="call">' + signedMoney(row.call_chg) + "</td>" +
++                    '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
++                    '<td class="' + heatClass(row.net_oi_change) + '">' + signedMoney(row.net_oi_change) + "</td>" +
++                    "<td>" + signedMoney(row.net_oi) + "</td>" +
++                    '<td class="call">' + money(row.call_vol) + "</td>" +
++                    '<td class="put">' + money(row.put_vol) + "</td>" +
++                    "<td>" + (row.verdict === "support" ? '<span class="oi-pos">Support</span>' :
++                        row.verdict === "resistance" ? '<span class="oi-neg">Resistance</span>' :
++                        '<span style="color:#93a1bb;">Neutral</span>') + "</td></tr>";
++            }).join("");
++        }
++
++        function renderLevels(payload) {
++            var levels = payload.levels;
++            var nearestGann = levels.nearest_gann;
++            var nearestHundred = levels.nearest_100;
++            var kv = [
++                ["Nearest 100-level", nearestHundred ? fmt(nearestHundred.price) : "—"],
++                ["Nearest Gann (trail)", nearestGann ? fmt(nearestGann.price) : "—"],
++                ["Prev day high", fmt(levels.prev_day ? levels.prev_day.high : null)],
++                ["Prev day low", fmt(levels.prev_day ? levels.prev_day.low : null)]
++            ];
++            document.getElementById("oi-levels-kv").innerHTML = kv.map(function (row) {
++                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
++            }).join("");
++
++            var combined = levels.hundred.map(function (level) {
++                return { price: level.price, type: "100-interval" };
++            }).concat(levels.gann.map(function (level) {
++                return { price: level.price, type: "Gann " + level.label.replace("GANN", "") };
++            }));
++            combined.sort(function (a, b) {
++                return Math.abs(a.price - payload.spot) - Math.abs(b.price - payload.spot);
++            });
++            document.querySelector("#oi-levels tbody").innerHTML = combined.slice(0, 24)
++                .map(function (level) {
++                    var gap = level.price - payload.spot;
++                    return "<tr><td>" + fmt(level.price) + "</td><td>" + level.type + "</td>" +
++                        '<td class="' + (gap >= 0 ? "oi-neg" : "oi-pos") + '">' +
++                        (gap >= 0 ? "+" : "") + Math.round(gap) + "</td></tr>";
++                }).join("");
++        }
++
++        function fillCenterChoices(payload) {
++            var select = document.getElementById("oi-center");
++            var choices = payload.three_strike.choices || [];
++            if (select.dataset.filled === payload.index + ":" + choices.length) {
++                return;
++            }
++            select.innerHTML = '<option value="">ATM (' + fmt(payload.atm) + ")</option>" +
++                choices.map(function (strike) {
++                    return '<option value="' + strike + '">' + fmt(strike) + "</option>";
++                }).join("");
++            select.dataset.filled = payload.index + ":" + choices.length;
++            select.value = state.center;
++        }
++
++        function render(payload) {
++            document.getElementById("oi-error").hidden = true;
++            fillCenterChoices(payload);
++            renderSpot(payload);
++            renderKeyLevels(payload);
++            renderTradePlan(payload);
++            renderSetup(payload);
++            renderThreeStrike(payload);
++            renderIntraday(payload);
++            renderLadder(payload);
++            renderLevels(payload);
++
++            var status = document.getElementById("oi-status");
++            var today = new Date().toLocaleDateString("en-CA");
++            var practice = payload.history.selected_date !== today
++                ? " · practice " + payload.history.selected_date : "";
++            status.innerHTML = "<b>" + payload.market.state + "</b> · " + payload.market.as_of +
++                practice + "<br>over " + payload.intraday.bucket_minutes + " min · " +
++                payload.history.samples_today + " samples today · history " +
++                payload.history.dates.length + " day(s)";
++            if (payload.history.note) {
++                status.innerHTML += "<br>" + payload.history.note;
++            }
++        }
++
++        function showError(message) {
++            var box = document.getElementById("oi-error");
++            box.hidden = false;
++            box.textContent = message;
++        }
++
++        function load() {
++            if (!state.began) {
++                return;
++            }
++            var params = new URLSearchParams({
++                index: state.index,
++                bucket: state.bucket
++            });
++            if (state.center) {
++                params.set("center", state.center);
++            }
++            if (state.date) {
++                params.set("date", state.date);
++            }
++            if (state.time) {
++                params.set("time", state.time);
++            }
++            if (state.request) {
++                state.request.abort();
++            }
++            var controller = new AbortController();
++            state.request = controller;
++            fetch("/oi/structure?" + params.toString(), {
++                cache: "no-store",
++                signal: controller.signal
++            })
++                .then(function (response) {
++                    return response.json().then(function (payload) {
++                        if (!response.ok) {
++                            throw new Error(payload.error || "OI structure unavailable");
++                        }
++                        return payload;
++                    });
++                })
++                .then(render)
++                .catch(function (error) {
++                    if (error.name !== "AbortError") {
++                        showError(error.message);
++                        document.getElementById("oi-status").textContent =
++                            "Last successful data dikha rahe hain.";
++                    }
++                })
++                .finally(function () {
++                    state.request = null;
++                });
++        }
++
++        function startTimer() {
++            window.clearInterval(state.timer);
++            state.timer = window.setInterval(function () {
++                if (!document.getElementById("view-oi-structure").hidden && !state.date) {
++                    load();
++                }
++            }, 15000);
++        }
++
++        window.addEventListener("DOMContentLoaded", function () {
++            document.querySelectorAll("[data-oi-index]").forEach(function (button) {
++                button.addEventListener("click", function () {
++                    document.querySelectorAll("[data-oi-index]").forEach(function (other) {
++                        other.classList.toggle("active", other === button);
++                    });
++                    state.index = button.dataset.oiIndex;
++                    state.center = "";
++                    document.getElementById("oi-center").dataset.filled = "";
++                    load();
++                });
++            });
++
++            document.getElementById("oi-bucket").addEventListener("change", function (event) {
++                state.bucket = event.target.value;
++                load();
++            });
++            document.getElementById("oi-center").addEventListener("change", function (event) {
++                state.center = event.target.value;
++                load();
++            });
++            document.getElementById("oi-numbers").addEventListener("change", function (event) {
++                state.numbers = event.target.value;
++                load();
++            });
++            document.getElementById("oi-date").addEventListener("change", function (event) {
++                state.date = event.target.value;
++                load();
++            });
++            document.getElementById("oi-time").addEventListener("change", function (event) {
++                state.time = event.target.value;
++                load();
++            });
++            document.getElementById("oi-reload").addEventListener("click", load);
++            document.getElementById("oi-live").addEventListener("click", function () {
++                state.date = "";
++                state.time = "";
++                document.getElementById("oi-date").value = "";
++                document.getElementById("oi-time").value = "";
++                load();
++            });
++
++            document.querySelectorAll(".app-tab").forEach(function (tab) {
++                tab.addEventListener("click", function () {
++                    var target = tab.dataset.view;
++                    document.querySelectorAll(".app-tab").forEach(function (other) {
++                        other.classList.toggle("active", other === tab);
++                    });
++                    document.querySelectorAll(".app-view").forEach(function (view) {
++                        view.hidden = view.id !== target;
++                    });
++                    if (target === "view-oi-structure") {
++                        state.began = true;
++                        load();
++                    }
++                });
++            });
++
++            startTimer();
++        });
++    }());
++</script>
+diff --git a/oi_structure.py b/oi_structure.py
+new file mode 100644
+index 0000000..fa12b3b
+--- /dev/null
++++ b/oi_structure.py
+@@ -0,0 +1,936 @@
++"""OI Structure engine for LOCa.
++
++Yeh module wahi cheezein calculate karta hai jo video/IndexOI sheet me hain:
++
++  * teen strike ka CALL OI CHG / PUT OI CHG / VERDICT (Strong Support ... Strong Resistance)
++  * DIFFERENCE            = PUT OI CHG  -  CALL OI CHG      (put writer aage => +ve)
++  * CHANGE IN DIFFERENCE  = is bucket ka difference - pichhle bucket ka difference
++  * run scoring           = dot ball / 1 run / 4 runs / 6 runs
++  * strike ladder         = NET OI CHANGE, NET OI, CALL VOLUME, PUT VOLUME
++  * 100-interval aur Gann (square of 9) levels + previous day high/low
++  * setup checklist       = video ke rules ke hisaab se trade valid hai ya nahi
++
++Data NSE (ya Upstox jab connected ho) ke option chain se aata hai. "Change in
++difference" ke liye purane buckets chahiye, isliye ek background sampler har
++OI_SAMPLE_SECONDS (default 60s) par snapshot disk par likhta hai:
++
++    data/oi_history/<INDEX>/<YYYY-MM-DD>.jsonl
++
++Practice mode (purani date/time dekhna) usi history se chalta hai — jo din
++record hue hain wahi dikhenge. Render ka disk ephemeral hai, isliye naya deploy
++history mita deta hai; apne PC par chalane se history safe rehti hai.
++"""
++
++from __future__ import annotations
++
++from datetime import date, datetime, time as dtime, timedelta, timezone
++from pathlib import Path
++import json
++import math
++import os
++from threading import Event, Lock, Thread
++
++import dataparser as dp
++
++IST = timezone(timedelta(hours=5, minutes=30))
++LOT_FREE = ("NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX")
++
++SAMPLE_SECONDS = int(os.environ.get("OI_SAMPLE_SECONDS", "60") or 60)
++HISTORY_DAYS = int(os.environ.get("OI_HISTORY_DAYS", "15") or 15)
++TRACKED_INDEXES = [
++    item.strip().upper()
++    for item in (os.environ.get("OI_TRACK_INDEXES") or "NIFTY").split(",")
++    if item.strip().upper() in LOT_FREE
++]
++SAMPLER_ENABLED = os.environ.get("OI_SAMPLER", "1").lower() not in ("0", "false", "no")
++HISTORY_DIR = Path(os.environ.get("OI_HISTORY_DIR") or
++                   Path(__file__).resolve().parent / "data" / "oi_history")
++
++MARKET_OPEN = dtime(9, 15)
++MARKET_CLOSE = dtime(15, 30)
++
++# Run scoring (video 1 + video 2, ek hi table):
++#   dot ball  : < 1 lakh                     -> skip
++#   1 run     : 1L - 5L,   lagatar 3 baar     (same colour/direction)
++#   4 runs    : 5L - 15L,  lagatar 2 baar
++#   6 runs    : > 15L,     ek baar bhi chalta hai
++DOT_MAX = float(os.environ.get("OI_DOT_MAX", 100_000))
++ONE_MAX = float(os.environ.get("OI_ONE_MAX", 500_000))
++FOUR_MAX = float(os.environ.get("OI_FOUR_MAX", 1_500_000))
++# Video: "14.61 lakh" ko bhi 6 runs maan liya (thoda concession). Default 50k.
++RUN_TOLERANCE = float(os.environ.get("OI_RUN_TOLERANCE", 50_000))
++RUN_CONFIRM = {"one": 3, "four": 2, "six": 1}
++# Trade rules (video 1)
++STOP_LOSS_POINTS = float(os.environ.get("OI_STOP_LOSS_POINTS", 25))
++NAKED_FIRST_TARGET = float(os.environ.get("OI_NAKED_FIRST_TARGET", 30))
++RETRACE_MIN = float(os.environ.get("OI_RETRACE_MIN", 15))
++RETRACE_MAX = float(os.environ.get("OI_RETRACE_MAX", 50))
++LEVEL_TOLERANCE = float(os.environ.get("OI_LEVEL_TOLERANCE", 15))
++MORNING_START = dtime(9, 15)
++MORNING_END = dtime(10, 30)
++SIDEWAYS_POINTS = float(os.environ.get("OI_SIDEWAYS_POINTS", 5))
++SIDEWAYS_BUCKETS = int(os.environ.get("OI_SIDEWAYS_BUCKETS", 3))
++# "Strong" verdict threshold on (put change - call change).
++STRONG_DELTA = float(os.environ.get("OI_STRONG_DELTA", 1_000_000))
++
++_samples_lock = Lock()
++_samples_cache: dict[tuple[str, str], list[dict]] = {}
++_sampler: Thread | None = None
++_sampler_stop = Event()
++_sampler_guard = Lock()
++
++
++# --------------------------------------------------------------------------- #
++# helpers
++# --------------------------------------------------------------------------- #
++def _now_ist() -> datetime:
++    return datetime.now(IST)
++
++
++def _market_status(now: datetime | None = None) -> dict:
++    now = now or _now_ist()
++    trading_day = now.weekday() < 5
++    open_now = trading_day and MARKET_OPEN <= now.time() <= MARKET_CLOSE
++    return {
++        "open": open_now,
++        "state": "LIVE" if open_now else "MARKET CLOSED",
++        "as_of": now.strftime("%d-%b-%Y %H:%M:%S"),
++        "note": ("Live structure updates every %d seconds." % SAMPLE_SECONDS if open_now
++                 else "MARKET CLOSED — showing the last recorded session."),
++        "ist_time": now.strftime("%H:%M"),
++    }
++
++
++def _index_meta(index: str) -> dict:
++    """Day high / low / previous close jab NSE ke allIndices se mil jayein."""
++    meta = {"day_high": None, "day_low": None, "prev_close": None, "open": None}
++    if index not in dp._NSE_INDEXES:  # SENSEX: NSE feed nahi hota
++        return meta
++    try:
++        payload = dp._cached_payload("all-indices", lambda: dp._nse_json("/api/allIndices"))
++    except Exception:  # noqa: BLE001 - meta optional hai
++        return meta
++    aliases = dp._INDEX_ALIASES[index]
++    for item in payload.get("data", []):
++        if item.get("index") in aliases or item.get("indexSymbol") in aliases:
++            for key, source in (("day_high", "dayHigh"), ("day_low", "dayLow"),
++                                ("prev_close", "previousClose"), ("open", "open")):
++                try:
++                    value = item.get(source)
++                    meta[key] = float(value) if value is not None else None
++                except (TypeError, ValueError):
++                    meta[key] = None
++            break
++    return meta
++
++
++def _strike_step(strikes: list[float]) -> float:
++    diffs = [b - a for a, b in zip(strikes, strikes[1:]) if b - a > 0]
++    if not diffs:
++        return 50.0
++    diffs.sort()
++    return float(diffs[len(diffs) // 2])
++
++
++def _latest_snapshot(index: str) -> dict:
++    json_obj, source = dp._provider_option_chain_json(index)
++    df = dp.raw_to_dataframe(json_obj)
++    underlying = dp._underlying_value(json_obj, index)
++
++    rows = {}
++    for record in df.itertuples(index=False):
++        try:
++            strike = float(record.STRIKE)
++        except (TypeError, ValueError):
++            continue
++        rows[strike] = {
++            "call_oi": float(record.openInterest_c),
++            "put_oi": float(record.openInterest_p),
++            "call_chg": float(record.CHNG_OI_c),
++            "put_chg": float(record.CHNG_OI_p),
++            "call_vol": float(record.VOLUME_c),
++            "put_vol": float(record.VOLUME_p),
++            "call_ltp": float(record.LTP_c),
++            "put_ltp": float(record.LTP_p),
++        }
++    if not rows:
++        raise dp.DataProviderError("The provider returned no usable option-chain rows.")
++
++    return {
++        "t": _now_ist().isoformat(timespec="seconds"),
++        "spot": underlying,
++        "source": source,
++        "expiry": json_obj["records"].get("expiryDate"),
++        "strikes": rows,
++    }
++
++
++# --------------------------------------------------------------------------- #
++# history storage + background sampler
++# --------------------------------------------------------------------------- #
++def _day_key(day: date) -> str:
++    return day.isoformat()
++
++
++def _day_file(index: str, day: date) -> Path:
++    return HISTORY_DIR / index / f"{_day_key(day)}.jsonl"
++
++
++def _compact_sample(snapshot: dict) -> dict:
++    strikes = {
++        str(int(strike)): [
++            int(round(row["call_oi"])), int(round(row["put_oi"])),
++            int(round(row["call_chg"])), int(round(row["put_chg"])),
++            int(round(row["call_vol"])), int(round(row["put_vol"])),
++        ]
++        for strike, row in snapshot["strikes"].items()
++    }
++    return {
++        "t": snapshot["t"],
++        "spot": round(float(snapshot["spot"]), 2),
++        "src": snapshot["source"],
++        "strikes": strikes,
++    }
++
++
++def _expand_sample(sample: dict) -> dict:
++    rows = {}
++    for strike, values in (sample.get("strikes") or {}).items():
++        padded = list(values) + [0] * (6 - len(values))
++        rows[float(strike)] = {
++            "call_oi": float(padded[0]), "put_oi": float(padded[1]),
++            "call_chg": float(padded[2]), "put_chg": float(padded[3]),
++            "call_vol": float(padded[4]), "put_vol": float(padded[5]),
++        }
++    return {"t": sample["t"], "spot": float(sample.get("spot") or 0),
++            "source": sample.get("src", "history"), "strikes": rows}
++
++
++def _append_sample(index: str, sample: dict) -> None:
++    day = datetime.fromisoformat(sample["t"]).astimezone(IST).date()
++    path = _day_file(index, day)
++    path.parent.mkdir(parents=True, exist_ok=True)
++    with _samples_lock:
++        cached = _samples_cache.setdefault((index, _day_key(day)), [])
++        same_minute = bool(cached and cached[-1]["t"][:16] == sample["t"][:16])
++        if same_minute:
++            cached[-1] = sample        # latest snapshot jeetta hai
++        else:
++            cached.append(sample)
++    # File me ek minute ki sirf ek line — warna jsonl duplicate se bhar jaata hai.
++    if same_minute:
++        return
++    with path.open("a", encoding="utf-8") as handle:
++        handle.write(json.dumps(sample, separators=(",", ":")) + "\n")
++
++
++def _load_day(index: str, day: date, limit: int | None = None) -> list[dict]:
++    key = (index, _day_key(day))
++    with _samples_lock:
++        if key in _samples_cache:
++            cached = list(_samples_cache[key])
++        else:
++            cached = None
++    if cached is None:
++        path = _day_file(index, day)
++        cached = []
++        if path.exists():
++            for line in path.read_text(encoding="utf-8").splitlines():
++                line = line.strip()
++                if not line:
++                    continue
++                try:
++                    cached.append(json.loads(line))
++                except ValueError:
++                    continue
++        with _samples_lock:
++            _samples_cache[key] = list(cached)
++    return cached[-limit:] if limit else cached
++
++
++def _prune_history() -> None:
++    if HISTORY_DAYS <= 0 or not HISTORY_DIR.exists():
++        return
++    cutoff = _now_ist().date() - timedelta(days=HISTORY_DAYS)
++    for folder in HISTORY_DIR.iterdir():
++        if not folder.is_dir():
++            continue
++        for path in folder.glob("*.jsonl"):
++            try:
++                day = date.fromisoformat(path.stem)
++            except ValueError:
++                continue
++            if day < cutoff:
++                try:
++                    path.unlink()
++                except OSError:
++                    pass
++
++
++def record_sample(index: str) -> dict:
++    """Ek live snapshot le kar history me likho (rollover-safe)."""
++    snapshot = _latest_snapshot(index)
++    _append_sample(index, _compact_sample(snapshot))
++    return snapshot
++
++
++def _sample_loop() -> None:
++    while not _sampler_stop.is_set():
++        try:
++            if _market_status()["open"] or os.environ.get("OI_SAMPLE_OFFHOURS") == "1":
++                for index in TRACKED_INDEXES:
++                    try:
++                        record_sample(index)
++                    except Exception:  # noqa: BLE001 - sampler kabhi app na roke
++                        pass
++                _prune_history()
++        except Exception:  # noqa: BLE001
++            pass
++        if _sampler_stop.wait(SAMPLE_SECONDS):
++            break
++
++
++def ensure_sampler() -> None:
++    """Thread ko ek hi baar start karo (gunicorn 1 worker)."""
++    global _sampler
++    if not SAMPLER_ENABLED:
++        return
++    with _sampler_guard:
++        if _sampler and _sampler.is_alive():
++            return
++        _sampler_stop.clear()
++        _sampler = Thread(target=_sample_loop, name="loca-oi-sampler", daemon=True)
++        _sampler.start()
++
++
++# --------------------------------------------------------------------------- #
++# analytics
++# --------------------------------------------------------------------------- #
++def run_score(delta: float) -> dict:
++    """Change in difference -> dot ball / 1 run / 4 runs / 6 runs.
++
++    Confirmation counts video 1 se hain: 1 run 3 baar, 4 runs 2 baar,
++    6 runs ek baar. `RUN_TOLERANCE` sirf 6-run boundary par lagta hai
++    (video: 14.61 lakh ko bhi 6 runs maana gaya).
++    """
++    magnitude = abs(delta)
++    if magnitude < DOT_MAX:
++        return {"runs": 0, "label": "dot ball", "level": "dot", "need": 0}
++    if magnitude < ONE_MAX:
++        return {"runs": 1, "label": "1 run", "level": "one", "need": RUN_CONFIRM["one"]}
++    if magnitude < max(FOUR_MAX - RUN_TOLERANCE, ONE_MAX):
++        return {"runs": 4, "label": "4 runs", "level": "four", "need": RUN_CONFIRM["four"]}
++    return {"runs": 6, "label": "6 runs", "level": "six", "need": RUN_CONFIRM["six"]}
++
++
++def verdict(call_chg: float, put_chg: float) -> dict:
++    """Teen-strike table ka VERDICT (put writer vs call writer)."""
++    delta = put_chg - call_chg
++    if abs(delta) < DOT_MAX:
++        return {"text": "Neutral", "side": "neutral", "delta": delta}
++    if delta > 0:
++        strength = "Strong Support" if delta >= STRONG_DELTA else "Support"
++        return {"text": strength, "side": "support", "delta": delta}
++    strength = "Strong Resistance" if -delta >= STRONG_DELTA else "Resistance"
++    return {"text": strength, "side": "resistance", "delta": delta}
++
++
++def _bucket_key(stamp: datetime, minutes: int) -> datetime:
++    local = stamp.astimezone(IST)
++    minute = (local.minute // minutes) * minutes
++    return local.replace(minute=minute, second=0, microsecond=0)
++
++
++def _bucket_rows(index: str, day: date, minutes: int, window: list[float],
++                 limit: int = 40) -> list[dict]:
++    """limit=0 -> poore din ke buckets (backtest ke liye)."""
++    samples = _load_day(index, day)
++    if not samples:
++        return []
++
++    per_bucket: dict[datetime, dict] = {}
++    for raw in samples:
++        try:
++            stamp = datetime.fromisoformat(raw["t"])
++        except (KeyError, ValueError):
++            continue
++        per_bucket[_bucket_key(stamp, minutes)] = raw         # last sample jeetta hai
++
++    rows = []
++    previous_difference = None
++    one_run_streak = 0
++    streak_key = None
++    streak = 0
++    for key in sorted(per_bucket):
++        sample = _expand_sample(per_bucket[key])
++        call_total = sum(sample["strikes"].get(strike, {}).get("call_chg", 0.0)
++                         for strike in window)
++        put_total = sum(sample["strikes"].get(strike, {}).get("put_chg", 0.0)
++                        for strike in window)
++        difference = put_total - call_total
++        if previous_difference is None:
++            change = 0.0
++        else:
++            change = difference - previous_difference
++        previous_difference = difference
++
++        score = run_score(change)
++        # Video 1: 1 run 3 baar, 4 runs 2 baar, 6 runs ek baar — aur colour
++        # (direction) bhi same hona chahiye, warna count reset.
++        if score["level"] == "dot":
++            streak = 0
++            streak_key = None
++            one_run_streak = 0
++        else:
++            key_sign = (score["level"], 1 if change > 0 else -1)
++            if key_sign == streak_key:
++                streak += 1
++            else:
++                streak = 1
++                streak_key = key_sign
++            one_run_streak = streak if score["level"] == "one" else 0
++
++        confirmed = score["need"] > 0 and streak >= score["need"]
++        if score["level"] == "dot":
++            signal = "dot ball"
++        elif confirmed:
++            signal = score["label"] + " confirmed"
++        else:
++            signal = score["label"] + " " + str(streak) + "/" + str(score["need"])
++
++        reversal = ""
++        if score["runs"] >= 4:
++            reversal = "BULLISH" if change > 0 else "BEARISH"
++
++        rows.append({
++            "time": key.strftime("%H:%M"),
++            "iso": sample["t"],
++            "spot": round(sample["spot"], 2),
++            "strikes": [
++                {"strike": int(strike),
++                 "call_chg": round(sample["strikes"].get(strike, {}).get("call_chg", 0.0)),
++                 "put_chg": round(sample["strikes"].get(strike, {}).get("put_chg", 0.0))}
++                for strike in window
++            ],
++            "call_chg": round(call_total),
++            "put_chg": round(put_total),
++            "difference": round(difference),
++            "change": round(change),
++            "has_previous": previous_difference is not None,
++            "runs": score["runs"],
++            "runs_label": score["label"],
++            "runs_level": score["level"],
++            "confirm_count": streak,
++            "confirm_need": score["need"],
++            "confirmed": confirmed,
++            "signal": signal,
++            "one_run_streak": one_run_streak,
++            "reversal": reversal,
++            "bias": ("BULLISH" if difference > 0 else
++                     "BEARISH" if difference < 0 else "FLAT"),
++        })
++    return rows[-limit:]
++
++
++def _window(spot: float, strikes: list[float], center: float | None,
++            count: int = 3) -> list[float]:
++    if not strikes:
++        return []
++    if center is not None:
++        anchor = min(strikes, key=lambda value: abs(value - center))
++    else:
++        anchor = min(strikes, key=lambda value: abs(value - spot))
++    start = strikes.index(anchor)
++    start = max(0, min(start, max(0, len(strikes) - count)))
++    return strikes[start:start + count]
++
++
++def _strike_ladder(snapshot: dict, strikes: list[float], spot: float,
++                   width: int = 10) -> list[dict]:
++    if not strikes:
++        return []
++    anchor = min(strikes, key=lambda value: abs(value - spot))
++    index = strikes.index(anchor)
++    start = max(0, index - width)
++    end = min(len(strikes), index + width + 1)
++    rows = []
++    for strike in reversed(strikes[start:end]):
++        row = snapshot["strikes"].get(strike) or {}
++        call_chg = row.get("call_chg", 0.0)
++        put_chg = row.get("put_chg", 0.0)
++        rows.append({
++            "strike": int(strike),
++            "net_oi_change": round(put_chg - call_chg),
++            "net_oi": round(row.get("put_oi", 0.0) - row.get("call_oi", 0.0)),
++            "call_vol": round(row.get("call_vol", 0.0)),
++            "put_vol": round(row.get("put_vol", 0.0)),
++            "call_chg": round(call_chg),
++            "put_chg": round(put_chg),
++            "verdict": verdict(call_chg, put_chg)["side"],
++            "atm": strike == anchor,
++        })
++    return rows
++
++
++def _key_levels(snapshot: dict, strikes: list[float], spot: float) -> dict:
++    call_oi = {s: snapshot["strikes"][s]["call_oi"] for s in strikes}
++    put_oi = {s: snapshot["strikes"][s]["put_oi"] for s in strikes}
++    below = [s for s in strikes if s <= spot] or strikes
++    above = [s for s in strikes if s >= spot] or strikes
++    # support = spot ke neeche sabse zyada put OI; resistance = upar sabse zyada call OI
++    ranked_support = sorted(below, key=lambda s: put_oi[s], reverse=True)
++    ranked_resistance = sorted(above, key=lambda s: call_oi[s], reverse=True)
++    support = ranked_support[0]
++    resistance = ranked_resistance[0]
++    support_2 = ranked_support[1] if len(ranked_support) > 1 else support
++    resistance_2 = ranked_resistance[1] if len(ranked_resistance) > 1 else resistance
++    major_support = support
++    major_resistance = resistance
++    total_put = sum(put_oi.values())
++    total_call = sum(call_oi.values())
++    return {
++        "support": int(support),
++        "resistance": int(resistance),
++        "major_support": int(major_support),
++        "major_resistance": int(major_resistance),
++        "support_2": int(support_2),
++        "resistance_2": int(resistance_2),
++        "pcr": round(total_put / total_call, 2) if total_call else 0.0,
++    }
++
++
++# --------------------------------------------------------------------------- #
++# chart levels (Pine script ke saath same formula)
++# --------------------------------------------------------------------------- #
++def hundred_levels(price: float, above: int = 20, below: int = 20,
++                   step: int = 100) -> list[dict]:
++    base = math.floor(price / step) * step
++    levels = []
++    for i in range(1, above + 1):
++        levels.append({"price": base + i * step, "kind": "above", "label": "100 LVL"})
++    for i in range(0, below + 1):
++        levels.append({"price": base - i * step, "kind": "below", "label": "100 LVL"})
++    return sorted(levels, key=lambda item: item["price"])
++
++
++def gann_levels(price: float, above: int = 20, below: int = 20,
++                step: float = 0.25, round_to: float = 5.0) -> list[dict]:
++    """Gann Square-of-9 style levels: (sqrt(price) +/- n*step)^2.
++
++    Pine script `rslevel_gann_levels.pine` bilkul yahi formula use karta hai,
++    isliye chart aur table ke levels match karte hain.
++    """
++    root = math.sqrt(max(price, 0.0))
++    levels = []
++    for i in range(1, above + 1):
++        value = (root + i * step) ** 2
++        if round_to:
++            value = round(value / round_to) * round_to
++        levels.append({"price": round(value, 2), "kind": "above",
++                       "label": "GANN+%d" % i})
++    for i in range(1, below + 1):
++        value = (root - i * step) ** 2
++        if value <= 0:
++            break
++        if round_to:
++            value = round(value / round_to) * round_to
++        levels.append({"price": round(value, 2), "kind": "below",
++                       "label": "GANN-%d" % i})
++    return sorted(levels, key=lambda item: item["price"])
++
++
++def _levels_payload(spot: float, meta: dict) -> dict:
++    hundred = hundred_levels(spot)
++    gann = gann_levels(spot)
++    prev_day = {"high": meta.get("day_high") or meta.get("prev_close"),
++                "low": meta.get("day_low") or meta.get("prev_close")}
++    nearest_100 = min(hundred, key=lambda item: abs(item["price"] - spot)) if hundred else None
++    nearest_gann = min(gann, key=lambda item: abs(item["price"] - spot)) if gann else None
++    return {
++        "hundred": hundred,
++        "gann": gann,
++        "prev_day": prev_day,
++        "nearest_100": nearest_100,
++        "nearest_gann": nearest_gann,
++    }
++
++
++def _session_info(now: datetime | None = None) -> dict:
++    """Video: trade window 09:15-10:30, aur shuru ke 10 minute me data nahi hota."""
++    now = now or _now_ist()
++    current = now.time()
++    trading_day = now.weekday() < 5
++    minutes = None
++    if trading_day:
++        minutes = (now.hour * 60 + now.minute) - (MORNING_START.hour * 60 + MORNING_START.minute)
++        if minutes < 0:
++            minutes = None
++    morning = bool(minutes is not None and 0 <= minutes <=
++                   (MORNING_END.hour * 60 + MORNING_END.minute) -
++                   (MORNING_START.hour * 60 + MORNING_START.minute))
++    return {
++        "morning_window": morning,
++        "window_label": "09:15–10:30",
++        "minutes_since_open": minutes,
++        "warmup": bool(minutes is not None and minutes < 10),
++        "note": ("Morning session (09:15–10:30) — video ke hisaab se best window."
++                 if morning else
++                 "Morning window ke bahar. Video: zyada trades subah 09:15–10:30 me."
++                 if minutes is not None else "Market band."),
++    }
++
++
++def _trade_plan(spot: float, rows: list[dict], hundred: list[dict], gann: list[dict],
++                stale: dict, market: dict, session: dict) -> dict:
++    """Video 1 ke exact rules par trade plan + checklist.
++
++    Rules:
++      * Trade sirf 100-interval level par (beech me nahi).
++      * Level ke neeche candle close + change in difference negative  -> resistance (PUT)
++      * Level ke upar breakout + 15–50 point retracement + difference positive -> support (CALL)
++      * Candle aur 3-min data ki direction match honi chahiye.
++      * SL 25 point (badi candle par zyada), trail Gann levels par.
++      * Level par 2–3 baar sideways -> exit.
++    """
++    last = rows[-1] if rows else None
++    previous = rows[-2] if len(rows) >= 2 else None
++    checks = []
++
++    def check(label, ok, detail, blocking=True):
++        checks.append({"label": label, "ok": bool(ok), "detail": detail,
++                       "blocking": blocking})
++
++    hundred_levels_sorted = sorted(hundred, key=lambda item: item["price"])
++    below = [item for item in hundred_levels_sorted if item["price"] <= spot]
++    above = [item for item in hundred_levels_sorted if item["price"] >= spot]
++    level_below = below[-1] if below else None
++    level_above = above[0] if above else None
++    nearest = min(hundred_levels_sorted,
++                  key=lambda item: abs(item["price"] - spot)) if hundred_levels_sorted else None
++    gap = round(spot - nearest["price"], 2) if nearest else None
++
++    # --- 1. level par hai ya beech me
++    at_level = nearest is not None and abs(gap) <= LEVEL_TOLERANCE
++    check("Level par trade (100-interval)", at_level,
++          ("100-level " + f"{nearest['price']:,.0f}" + " se gap " + f"{gap:+.0f}" + " pts")
++          if nearest else "Koi 100-level nahi mila",
++          blocking=True)
++
++    # --- 2. bucket data
++    has_data = bool(last and last.get("has_previous") and last["runs_level"] != "dot")
++    check("3-min bucket data (dot ball nahi)", bool(last and last["runs_level"] != "dot"),
++          (last["signal"] + " · change " + f"{last['change']:,.0f}") if last else
++          "Abhi bucket record nahi hua", blocking=True)
++
++    # --- 3. confirmation (1 run x3 / 4 runs x2 / 6 runs x1)
++    confirmed = bool(last and last.get("confirmed"))
++    check("Run confirmation (1×3 / 4×2 / 6×1)", confirmed,
++          (last["signal"] if last else "No data"), blocking=True)
++
++    # --- 4. direction: level cross + data sign + spot move sign
++    crossed_level = None
++    if previous:
++        low, high = sorted([previous["spot"], spot])
++        candidates = [item for item in hundred_levels_sorted
++                      if low <= item["price"] <= high]
++        if candidates:
++            crossed_level = min(candidates, key=lambda item: abs(item["price"] - spot))
++    crossed_below = bool(crossed_level and previous and spot < previous["spot"])
++    crossed_above = bool(crossed_level and previous and spot > previous["spot"])
++    spot_move = round(spot - previous["spot"], 2) if previous else 0.0
++    data_sign = 0 if not last else (1 if last["change"] > 0 else -1 if last["change"] < 0 else 0)
++    move_sign = 1 if spot_move > 0 else -1 if spot_move < 0 else 0
++    candle_match = data_sign != 0 and move_sign != 0 and data_sign == move_sign
++    check("Candle ↔ data direction match", candle_match,
++          ("spot move " + f"{spot_move:+.0f}" + " · change in difference " +
++           (f"{last['change']:+,.0f}" if last else "—") +
++           ("" if candle_match else "  → match nahi, trade skip (video ka rule)")))
++
++    # --- 5. retracement (sirf support/upside trade ke liye)
++    recent = rows[-3:] if len(rows) >= 3 else rows
++    swing_high = max((row["spot"] for row in recent), default=spot)
++    swing_low = min((row["spot"] for row in recent), default=spot)
++    pullback = round(swing_high - spot, 2)
++    bounce = round(spot - swing_low, 2)
++    retrace_ok = RETRACE_MIN <= pullback <= RETRACE_MAX
++    check("Retracement 15–50 pts (upside trade)", retrace_ok,
++          f"swing high {swing_high:,.0f} se pullback {pullback:.0f} pts" +
++          ("" if retrace_ok else " → 15–50 pts ke beech chahiye (profit booking)"),
++          blocking=False)
++
++    # --- 6. session
++    check("Session timing (" + session["window_label"] + ")", session["morning_window"],
++          session["note"], blocking=False)
++
++    # --- decide
++    direction = "NO TRADE"
++    reason = "Rules match nahi ho rahe — video kehta hai: sirf clear data par trade."
++    if not at_level:
++        reason = ("Market level ke beech me hai — video: beech me trade nahi, sirf "
++                  "100-level par.")
++    elif not has_data:
++        reason = "Abhi 3-min bucket complete nahi hua (market open ke 10 min me data nahi aata)."
++    elif not confirmed:
++        reason = ("Run confirmation nahi hai" +
++                  ((" (" + last["signal"] + ")") if last else "") +
++                  " — 1 run 3 baar, 4 runs 2 baar, 6 runs 1 baar chahiye.")
++    elif not candle_match:
++        reason = "Candle aur OI data opposite direction me hain — skip."
++    elif data_sign < 0 and (crossed_below or (at_level and gap is not None and gap <= 0)):
++        direction = "PUT buy (resistance trade)"
++        reason = ("Level " + f"{(crossed_level or nearest)['price']:,.0f}" +
++                  " ke neeche close + change in difference negative → chhat (call writer) aage.")
++    elif data_sign > 0 and (crossed_above or (at_level and gap is not None and gap >= 0)):
++        if retrace_ok or pullback < RETRACE_MIN:
++            direction = "CALL buy (support trade)"
++            reason = ("Level " + f"{(crossed_level or nearest)['price']:,.0f}" +
++                      " ke upar breakout + change in difference positive → farsh (put writer) aage.")
++        else:
++            reason = "Retracement 50 pts se zyada — video: itna deep pullback chhod do."
++
++    # --- stop loss / targets (Gann trailing)
++    sl_points = 25.0
++    if len(recent) >= 2:
++        swing = max(abs(row["spot"] - spot) for row in recent)
++        sl_points = max(25.0, round(swing + 5))
++    stop_price = None
++    targets = []
++    if direction.startswith("PUT"):
++        stop_price = round(spot + sl_points, 2)
++        for item in sorted([g for g in gann if g["price"] < spot], key=lambda g: -g["price"])[:3]:
++            targets.append({"label": "Gann trail " + item["label"], "price": item["price"],
++                            "points": round(spot - item["price"], 2)})
++    elif direction.startswith("CALL"):
++        stop_price = round(spot - sl_points, 2)
++        for item in sorted([g for g in gann if g["price"] > spot], key=lambda g: g["price"])[:3]:
++            targets.append({"label": "Gann trail " + item["label"], "price": item["price"],
++                            "points": round(item["price"] - spot, 2)})
++
++    # --- exit warnings
++    exits = []
++    if len(rows) >= SIDEWAYS_BUCKETS:
++        window = rows[-SIDEWAYS_BUCKETS:]
++        span = max(row["spot"] for row in window) - min(row["spot"] for row in window)
++        if span <= SIDEWAYS_POINTS:
++            exits.append("Sideways " + f"{span:.0f}" + " pts (" + str(SIDEWAYS_BUCKETS) +
++                         " buckets) — video: yahan exit kar lo.")
++    if direction.startswith("PUT") and level_below:
++        exits.append("Agla 100-level " + f"{level_below['price']:,.0f}" +
++                     " — wahan strong support ho to exit.")
++    if direction.startswith("CALL") and level_above:
++        exits.append("Agla 100-level " + f"{level_above['price']:,.0f}" +
++                     " — wahan strong resistance ho to exit.")
++    if stale.get("expiry_changed"):
++        exits.append("Expiry badal gayi — purane levels/trades reset karo.")
++
++    passed = sum(1 for item in checks if item["ok"])
++    blocking_passed = all(item["ok"] for item in checks if item["blocking"])
++    return {
++        "direction": direction,
++        "reason": reason,
++        "trade_ready": blocking_passed and direction != "NO TRADE",
++        "checks": checks,
++        "passed": passed,
++        "total": len(checks),
++        "headline": ("TRADE READY" if blocking_passed and direction != "NO TRADE"
++                     else "WAIT" if passed >= len(checks) - 2 else "NO TRADE"),
++        "level": nearest,
++        "level_below": level_below,
++        "level_above": level_above,
++        "crossed_level": crossed_level,
++        "gap_to_level": gap,
++        "stop_loss": {"points": sl_points, "price": stop_price},
++        "targets": targets,
++        "naked_buy": ("Naked option buy ho to pehla target " +
++                      f"{NAKED_FIRST_TARGET:.0f}" + " points par book karo, phir "
++                      "cost-to-cost SL — video ka rule."),
++        "exit_warnings": exits,
++        "data_sign": ("bearish" if data_sign < 0 else "bullish" if data_sign > 0 else "flat"),
++        "spot_move": spot_move,
++    }
++
++
++# --------------------------------------------------------------------------- #
++# public API
++# --------------------------------------------------------------------------- #
++def _validate_index(index: str) -> str:
++    index = (index or "").upper()
++    if index not in LOT_FREE:
++        raise dp.DataProviderError("Unsupported index: " + str(index))
++    return index
++
++
++def structure(index: str, center: float | None = None, bucket_minutes: int = 3,
++              day: str | None = None, at: str | None = None) -> dict:
++    index = _validate_index(index)
++    ensure_sampler()
++    bucket_minutes = bucket_minutes if bucket_minutes in (1, 2, 3, 5, 10) else 3
++
++    history_note = None
++    today = _now_ist().date()
++    selected_day = today
++    if day:
++        try:
++            selected_day = date.fromisoformat(day)
++        except ValueError as exc:
++            raise dp.DataProviderError("Invalid date, YYYY-MM-DD chahiye.") from exc
++        if selected_day > today:
++            raise dp.DataProviderError("Future date ka data nahi hota.")
++
++    if selected_day == today:
++        snapshot = record_sample(index)
++    else:
++        samples = _load_day(index, selected_day)
++        if not samples:
++            have = available_dates(index)
++            history_note = ("%s ke liye koi sample saved nahi hai. Available: %s. "
++                            "History us din se banti hai jab app chalta hai."
++                            % (selected_day.isoformat(),
++                               ", ".join(have[:5]) if have else "abhi koi nahi"))
++            snapshot = record_sample(index)
++        else:
++            picked = samples[-1]
++            if at:
++                try:
++                    wanted = datetime.strptime(at, "%H:%M").time()
++                except ValueError as exc:
++                    raise dp.DataProviderError("Invalid time, HH:MM chahiye.") from exc
++                filtered = [s for s in samples
++                            if datetime.fromisoformat(s["t"]).astimezone(IST).time() <= wanted]
++                picked = filtered[-1] if filtered else samples[0]
++            snapshot = _expand_sample(picked)
++            snapshot["source"] = picked.get("src", "history")
++
++    spot = float(snapshot["spot"])
++    strikes = sorted(snapshot["strikes"])
++    step = _strike_step(strikes)
++    window = _window(spot, strikes, center if center else None)
++    if len(window) < 3 and len(strikes) >= 3:
++        start = max(0, strikes.index(window[0]) - (3 - len(window)))
++        window = strikes[start:start + 3]
++
++    three_rows = []
++    for strike in window:
++        row = snapshot["strikes"][strike]
++        info = verdict(row["call_chg"], row["put_chg"])
++        three_rows.append({
++            "strike": int(strike),
++            "call_chg": round(row["call_chg"]),
++            "put_chg": round(row["put_chg"]),
++            "delta": round(info["delta"]),
++            "verdict": info["text"],
++            "side": info["side"],
++        })
++    totals = {
++        "call_chg": sum(row["call_chg"] for row in three_rows),
++        "put_chg": sum(row["put_chg"] for row in three_rows),
++    }
++    totals["delta"] = totals["put_chg"] - totals["call_chg"]
++    totals["verdict_side"] = ("support" if totals["delta"] > 0 else
++                              "resistance" if totals["delta"] < 0 else "neutral")
++
++    meta = _index_meta(index)
++    levels = _levels_payload(spot, meta)
++    key_levels = _key_levels(snapshot, strikes, spot)
++    intraday = _bucket_rows(index, selected_day, bucket_minutes, window)
++    if at:
++        wanted = datetime.strptime(at, "%H:%M").time()
++        intraday = [row for row in intraday
++                    if datetime.strptime(row["time"], "%H:%M").time() <= wanted]
++    last_row = intraday[-1] if intraday else None
++    market = _market_status()
++    session = _session_info()
++    trade_plan = _trade_plan(spot, intraday, levels["hundred"], levels["gann"],
++                             {}, market, session)
++    # Video: teen strike price spot ke aas-paas, ATM se shuru (ATM + 2 strikes).
++    atm_strike = min(strikes, key=lambda value: abs(value - spot)) if strikes else None
++    window_centered = bool(window and atm_strike is not None and window[0] == atm_strike)
++
++    return {
++        "index": index,
++        "spot": round(spot, 2),
++        "atm": int(min(strikes, key=lambda value: abs(value - spot))) if strikes else 0,
++        "step": step,
++        "source": snapshot.get("source", "NSE fallback"),
++        "expiry": snapshot.get("expiry") or (snapshot.get("expiryDate")),
++        "day_high": meta.get("day_high"),
++        "day_low": meta.get("day_low"),
++        "prev_close": meta.get("prev_close"),
++        "key_levels": key_levels,
++        "three_strike": {
++            "rows": three_rows,
++            "totals": totals,
++            "center": int(window[0]) if window else 0,
++            "choices": [int(value) for value in _window_choices(strikes, spot, step)],
++        },
++        "ladder": _strike_ladder(snapshot, strikes, spot),
++        "intraday": {
++            "bucket_minutes": bucket_minutes,
++            "rows": list(reversed(intraday)),
++            "latest": last_row,
++        },
++        "levels": levels,
++        "setup": {
++            "headline": trade_plan["headline"],
++            "passed": trade_plan["passed"],
++            "total": trade_plan["total"],
++            "items": [{"label": item["label"], "ok": item["ok"],
++                       "detail": item["detail"]} for item in trade_plan["checks"]],
++        },
++        "trade_plan": trade_plan,
++        "session": session,
++        "window_centered": window_centered,
++        "market": market,
++        "history": {
++            "selected_date": selected_day.isoformat(),
++            "dates": available_dates(index),
++            "sample_seconds": SAMPLE_SECONDS,
++            "retention_days": HISTORY_DAYS,
++            "note": history_note,
++            "samples_today": len(_load_day(index, today)),
++        },
++        "updated_at": _now_ist().isoformat(timespec="seconds"),
++    }
++
++
++def _window_choices(strikes: list[float], spot: float, step: float) -> list[float]:
++    if not strikes:
++        return []
++    anchor = min(strikes, key=lambda value: abs(value - spot))
++    index = strikes.index(anchor)
++    start = max(0, index - 10)
++    return strikes[start:index + 11]
++
++
++def available_dates(index: str) -> list[str]:
++    folder = HISTORY_DIR / _validate_index(index)
++    if not folder.exists():
++        return []
++    days = []
++    for path in folder.glob("*.jsonl"):
++        try:
++            days.append(date.fromisoformat(path.stem).isoformat())
++        except ValueError:
++            continue
++    return sorted(days, reverse=True)
++
++
++def history(index: str, day: str) -> dict:
++    index = _validate_index(index)
++    try:
++        parsed = date.fromisoformat(day)
++    except ValueError as exc:
++        raise dp.DataProviderError("Invalid date, YYYY-MM-DD chahiye.") from exc
++    samples = _load_day(index, parsed)
++    return {
++        "index": index,
++        "date": day,
++        "samples": [
++            {"time": datetime.fromisoformat(sample["t"]).astimezone(IST).strftime("%H:%M:%S"),
++             "spot": sample.get("spot"),
++             "strikes": len(sample.get("strikes") or {})}
++            for sample in samples
++        ],
++        "dates": available_dates(index),
++        "sample_seconds": SAMPLE_SECONDS,
++    }
+diff --git a/rslevel_gann_levels.pine b/rslevel_gann_levels.pine
+new file mode 100644
+index 0000000..49da422
+--- /dev/null
++++ b/rslevel_gann_levels.pine
+@@ -0,0 +1,201 @@
++//@version=5
++// ═══════════════════════════════════════════════════════════════════════════
++//  RSLEVEL – Gann Levels
++//  Video / IndexOI dashboard ke chart levels, TradingView ke liye.
++//
++//  Kya milta hai:
++//    • Gann Levels        -> ( √anchor ± n·step )² , 5 par round (Square of 9 style)
++//    • 100-Interval Levels-> 100/200 point grid (ceil/floor se start)
++//    • Previous Day High / Low
++//    • Nearest level info table + alert on level cross
++//
++//  Dashboard (LOCa "OI Structure" tab) bilkul yahi formula use karta hai
++//  (oi_structure.gann_levels / hundred_levels), isliye table aur chart ke
++//  levels match karte hain.
++// ═══════════════════════════════════════════════════════════════════════════
++
++indicator("RSLEVEL - Gann Levels", overlay = true, max_lines_count = 500, max_labels_count = 500)
++
++// ─────────────────────────────── Inputs ──────────────────────────────────
++grpGann = "Gann Levels"
++showGann   = input.bool(true, "Show Gann Levels", group = grpGann)
++gannCount  = input.int(20, "Levels Above / Below", minval = 1, maxval = 40, group = grpGann)
++gannColor  = input.color(#7B3FE4, "Gann Line Color", group = grpGann)
++gannWidth  = input.int(1, "Gann Line Width", minval = 1, maxval = 4, group = grpGann)
++
++grpCent = "100-Interval Levels"
++showCent   = input.bool(true, "Show 100-Interval Levels", group = grpCent)
++centCount  = input.int(20, "Levels Above / Below", minval = 1, maxval = 40, group = grpCent)
++centColor  = input.color(#000000, "100-Interval Color", group = grpCent)
++centWidth  = input.int(2, "100-Interval Line Width", minval = 1, maxval = 4, group = grpCent)
++
++grpPrev = "Previous Day Levels"
++showPrev      = input.bool(false, "Show Prev Day High/Low", group = grpPrev)
++prevHighColor = input.color(#F23645, "Prev Day High Color", group = grpPrev)
++prevLowColor  = input.color(#089981, "Prev Day Low Color", group = grpPrev)
++
++grpSet = "Level Settings"
++anchorMode = input.string("Prev Close", "Anchor for levels",
++     options = ["Prev Close", "Session Open", "Current Price"], group = grpSet)
++gannStep   = input.float(0.25, "Gann step (√ points)", minval = 0.03125, maxval = 1.0,
++     step = 0.03125, group = grpSet, tooltip = "0.25 ≈ 80-100 point spacing NIFTY par. Chhota step = lines paas-paas.")
++roundTo    = input.float(5.0, "Round levels to nearest", minval = 0, step = 1, group = grpSet)
++centStep   = input.int(100, "100-Interval step (points)", minval = 10, maxval = 1000, step = 10,
++     group = grpSet)
++showLabels = input.bool(true, "Show price labels", group = grpSet)
++showTable  = input.bool(true, "Show info table", group = grpSet)
++alertCross = input.bool(false, "Alert on level cross", group = grpSet)
++
++// ─────────────────────────────── Data ────────────────────────────────────
++pdHigh  = request.security(syminfo.tickerid, "D", high[1],  lookahead = barmerge.lookahead_on)
++pdLow   = request.security(syminfo.tickerid, "D", low[1],   lookahead = barmerge.lookahead_on)
++pdClose = request.security(syminfo.tickerid, "D", close[1], lookahead = barmerge.lookahead_on)
++
++newSession = timeframe.isintraday ? ta.change(time("D")) != 0 : ta.change(time) != 0
++
++var float sessionOpen  = na
++var int   sessionStart = bar_index
++if newSession
++    sessionOpen  := open
++    sessionStart := bar_index
++
++// Anchor price — isi se dono level families banti hain.
++float anchor = switch anchorMode
++    "Prev Close"   => nz(pdClose, close)
++    "Session Open" => nz(sessionOpen, open)
++    => close
++
++// ─────────────────────────────── Helpers ─────────────────────────────────
++f_round(float value) =>
++    roundTo > 0 ? math.round(value / roundTo) * roundTo : value
++
++// Gann: (√anchor ± n·step)²  →  dashboard ke gann_levels() jaisa hi
++f_gann(int index) =>
++    float root = math.sqrt(math.max(anchor, 0))
++    float value = math.pow(root + index * gannStep, 2)
++    f_round(value)
++
++// 100-interval grid: floor(anchor / step) * step
++f_hundred(int index) =>
++    float base = math.floor(anchor / centStep) * centStep
++    base + index * centStep
++
++f_clearLines(line[] lines) =>
++    if array.size(lines) > 0
++        for i = 0 to array.size(lines) - 1
++            line.delete(array.get(lines, i))
++        array.clear(lines)
++
++f_clearLabels(label[] labels) =>
++    if array.size(labels) > 0
++        for i = 0 to array.size(labels) - 1
++            label.delete(array.get(labels, i))
++        array.clear(labels)
++
++// ─────────────────────────────── Storage ─────────────────────────────────
++var line[]  gannLines  = array.new_line()
++var line[]  centLines  = array.new_line()
++var line[]  prevLines  = array.new_line()
++var label[] gannTags   = array.new_label()
++var label[] centTags   = array.new_label()
++var label[] prevTags   = array.new_label()
++var float   lastAnchor = na
++var bool    firstDraw  = true
++
++// ─────────────────────────────── Drawing ─────────────────────────────────
++f_draw(line[] lines, label[] tags, float price, color lineColor, int width, string tag,
++       bool withLabel) =>
++    line ln = line.new(x1 = sessionStart, y1 = price, x2 = bar_index + 20, y2 = price,
++         xloc = xloc.bar_index, color = lineColor, width = width, style = line.style_dashed)
++    array.push(lines, ln)
++    if withLabel
++        label lb = label.new(x = bar_index + 20, y = price,
++             text = tag + "  " + str.tostring(price, format.mintick),
++             style = label.style_none, textcolor = lineColor, size = size.small,
++             xloc = xloc.bar_index)
++        array.push(tags, lb)
++
++// Sirf tab redraw karo jab anchor meaningful taur par badle (performance)
++bool needDraw = barstate.islast and not na(anchor) and (firstDraw or newSession or
++     na(lastAnchor) or math.abs(anchor - lastAnchor) >= math.max(centStep * 0.5, 1))
++
++if needDraw
++    f_clearLines(gannLines)
++    f_clearLabels(gannTags)
++    f_clearLines(centLines)
++    f_clearLabels(centTags)
++
++    if showGann
++        for i = 1 to gannCount
++            f_draw(gannLines, gannTags, f_gann(i), gannColor, gannWidth, "+" + str.tostring(i), showLabels)
++        for i = 1 to gannCount
++            float below = f_gann(-i)
++            if below > 0
++                f_draw(gannLines, gannTags, below, gannColor, gannWidth, "-" + str.tostring(i), showLabels)
++
++    if showCent
++        for i = 1 to centCount
++            f_draw(centLines, centTags, f_hundred(i), centColor, centWidth, "100", showLabels)
++        for i = 0 to centCount
++            f_draw(centLines, centTags, f_hundred(-i), centColor, centWidth, "100", showLabels)
++
++    lastAnchor := anchor
++    firstDraw  := false
++
++// Previous day high / low — har session par dobara
++if barstate.islast and showPrev
++    f_clearLines(prevLines)
++    f_clearLabels(prevTags)
++    if not na(pdHigh)
++        f_draw(prevLines, prevTags, pdHigh, prevHighColor, 2, "PDH", showLabels)
++    if not na(pdLow)
++        f_draw(prevLines, prevTags, pdLow, prevLowColor, 2, "PDL", showLabels)
++
++// ─────────────────────────── Nearest levels + alerts ─────────────────────
++f_nearestHundred(float ref, bool upward) =>
++    float raw = upward ? math.ceil(ref / centStep) * centStep : math.floor(ref / centStep) * centStep
++    raw == ref ? (upward ? raw + centStep : raw - centStep) : raw
++
++f_nearestGann(float ref, bool upward) =>
++    float root = math.sqrt(math.max(ref, 0))
++    float k = upward ? math.ceil(root / gannStep) : math.floor(root / gannStep)
++    float candidate = f_round(math.pow(k * gannStep, 2))
++    candidate == ref ? f_round(math.pow((k + (upward ? 1 : -1)) * gannStep, 2)) : candidate
++
++float nearest100Up  = f_nearestHundred(close, true)
++float nearest100Dn  = f_nearestHundred(close, false)
++float nearestGannUp = f_nearestGann(close, true)
++float nearestGannDn = f_nearestGann(close, false)
++
++float lvlAbove = math.min(nearest100Up, nearestGannUp)
++float lvlBelow = math.max(nearest100Dn, nearestGannDn)
++
++if alertCross
++    if ta.crossover(close, lvlAbove)
++        alert("RSLEVEL: close level ke upar " + str.tostring(lvlAbove, format.mintick), alert.freq_once_per_bar_close)
++    if ta.crossunder(close, lvlBelow)
++        alert("RSLEVEL: close level ke neeche " + str.tostring(lvlBelow, format.mintick), alert.freq_once_per_bar_close)
++
++// ─────────────────────────────── Info table ──────────────────────────────
++var table info = table.new(position.top_right, 2, 7, border_width = 1)
++if showTable and barstate.islast
++    table.cell(info, 0, 0, "RSLEVEL", text_color = color.white, bgcolor = #7B3FE4,
++         text_size = size.small)
++    table.cell(info, 1, 0, "Gann Levels", text_color = color.white, bgcolor = #7B3FE4,
++         text_size = size.small)
++    table.cell(info, 0, 1, "Spot", text_size = size.small)
++    table.cell(info, 1, 1, str.tostring(close, format.mintick), text_size = size.small)
++    table.cell(info, 0, 2, "Anchor (" + anchorMode + ")", text_size = size.small)
++    table.cell(info, 1, 2, str.tostring(anchor, format.mintick), text_size = size.small)
++    table.cell(info, 0, 3, "Gann above / below", text_size = size.small)
++    table.cell(info, 1, 3, str.tostring(nearestGannUp, format.mintick) + " / " +
++         str.tostring(nearestGannDn, format.mintick), text_size = size.small)
++    table.cell(info, 0, 4, "100-lvl above / below", text_size = size.small)
++    table.cell(info, 1, 4, str.tostring(nearest100Up, format.mintick) + " / " +
++         str.tostring(nearest100Dn, format.mintick), text_size = size.small)
++    table.cell(info, 0, 5, "Prev day high", text_size = size.small)
++    table.cell(info, 1, 5, str.tostring(pdHigh, format.mintick), text_size = size.small,
++         text_color = prevHighColor)
++    table.cell(info, 0, 6, "Prev day low", text_size = size.small)
++    table.cell(info, 1, 6, str.tostring(pdLow, format.mintick), text_size = size.small,
++         text_color = prevLowColor)
+diff --git a/test_oi_structure.py b/test_oi_structure.py
+new file mode 100644
+index 0000000..35e090f
+--- /dev/null
++++ b/test_oi_structure.py
+@@ -0,0 +1,361 @@
++"""OI Structure engine ke unit tests (koi network call nahi)."""
++
++import json
++import tempfile
++import unittest
++from datetime import datetime, timedelta, timezone
++from pathlib import Path
++from unittest.mock import patch
++
++import oi_structure as oi
++
++IST = timezone(timedelta(hours=5, minutes=30))
++
++
++class RunScoreTest(unittest.TestCase):
++
++  def test_dot_ball(self):
++    self.assertEqual(oi.run_score(0)["level"], "dot")
++    self.assertEqual(oi.run_score(99_999)["label"], "dot ball")
++
++  def test_one_run(self):
++    self.assertEqual(oi.run_score(100_000)["label"], "1 run")
++    self.assertEqual(oi.run_score(499_999)["runs"], 1)
++
++  def test_four_runs(self):
++    self.assertEqual(oi.run_score(500_000)["label"], "4 runs")
++
++  def test_six_runs(self):
++    self.assertEqual(oi.run_score(1_500_000)["label"], "6 runs")
++    self.assertEqual(oi.run_score(-2_581_000)["label"], "6 runs")
++
++  def test_sign_ignore(self):
++    self.assertEqual(oi.run_score(-750_000)["runs"], oi.run_score(750_000)["runs"])
++
++
++class VerdictTest(unittest.TestCase):
++  """Numbers videoclip ke IndexOI sheet se liye gaye hain."""
++
++  def test_support(self):
++    # 25,800 : call 33,84,095 ; put 40,54,505 -> difference +6,70,410 -> Support
++    info = oi.verdict(33_84_095, 40_54_505)
++    self.assertEqual(info["text"], "Support")
++    self.assertEqual(info["side"], "support")
++    self.assertEqual(info["delta"], 670_410)
++
++  def test_resistance(self):
++    # 25,850 : difference -4,39,140 -> Resistance (strong nahi)
++    self.assertEqual(oi.verdict(30_48_825, 26_09_685)["text"], "Resistance")
++
++  def test_strong_resistance(self):
++    # 25,900 : difference -18,37,420 -> Strong Resistance
++    self.assertEqual(oi.verdict(32_48_440, 14_11_020)["text"], "Strong Resistance")
++
++  def test_strong_support(self):
++    # 25,700 : call -23,23,620 ; put 67,44,465 -> difference +90,68,085
++    self.assertEqual(oi.verdict(-23_23_620, 67_44_465)["text"], "Strong Support")
++
++  def test_neutral(self):
++    self.assertEqual(oi.verdict(50_000, 60_000)["text"], "Neutral")
++
++
++def _snapshot(spot, rows, stamp=None):
++  # Default stamp = abhi ka IST time, warna test calendar date par depend karega
++  # (raat 12 baje ke baad "aaj" badal jaata hai aur fixture stale ho jaati hai).
++  return {
++      "t": (stamp or datetime.now(IST)).isoformat(),
++      "spot": spot,
++      "source": "test",
++      "strikes": {
++          float(strike): {
++              "call_oi": call_oi, "put_oi": put_oi,
++              "call_chg": call_chg, "put_chg": put_chg,
++              "call_vol": call_vol, "put_vol": put_vol,
++              "call_ltp": 100.0, "put_ltp": 100.0,
++          }
++          for strike, (call_oi, put_oi, call_chg, put_chg, call_vol, put_vol) in rows.items()
++      },
++  }
++
++
++BASE_ROWS = {
++    25_750: (1_000_000, 200_000, -100_000, 400_000, 5_000, 6_000),
++    25_800: (2_000_000, 3_000_000, 3_384_095, 4_054_505, 7_000, 8_000),
++    25_850: (3_000_000, 1_500_000, 3_048_825, 2_609_685, 9_000, 10_000),
++    25_900: (4_000_000, 900_000, 3_248_440, 1_411_020, 11_000, 12_000),
++    25_950: (500_000, 400_000, 50_000, 60_000, 1_000, 2_000),
++}
++
++
++class HistoryTest(unittest.TestCase):
++
++  def setUp(self):
++    self.tmp = tempfile.TemporaryDirectory()
++    self.addCleanup(self.tmp.cleanup)
++    self.patch = patch.object(oi, "HISTORY_DIR", Path(self.tmp.name))
++    self.patch.start()
++    self.addCleanup(self.patch.stop)
++    oi._samples_cache.clear()
++
++  FIXED = datetime(2026, 12, 22, 10, 0, tzinfo=IST)
++
++  def _fixed(self):
++    return _snapshot(25_787.0, BASE_ROWS, self.FIXED)
++
++  def _write(self, snapshot):
++    oi._append_sample("NIFTY", oi._compact_sample(snapshot))
++
++  def test_append_and_load(self):
++    self._write(self._fixed())
++    loaded = oi._load_day("NIFTY", datetime(2026, 12, 22).date())
++    self.assertEqual(len(loaded), 1)
++    self.assertEqual(loaded[0]["spot"], 25_787.0)
++
++  def test_bucket_change_in_difference(self):
++    first = datetime(2026, 12, 22, 10, 0, tzinfo=IST)
++    grow = {strike: (v[0], v[1], v[2], v[3] + 200_000, v[4], v[5])
++            for strike, v in BASE_ROWS.items()}
++    self._write(_snapshot(25_780.0, BASE_ROWS, first))
++    self._write(_snapshot(25_790.0, grow, first + timedelta(minutes=3)))
++
++    rows = oi._bucket_rows("NIFTY", first.date(), 3, [25_800.0, 25_850.0, 25_900.0])
++    self.assertEqual(len(rows), 2)
++    # Pehla bucket: 3 strikes ka put - call
++    self.assertEqual(rows[0]["call_chg"], 33_84_095 + 30_48_825 + 32_48_440)
++    self.assertEqual(rows[0]["put_chg"], 40_54_505 + 26_09_685 + 14_11_020)
++    self.assertEqual(rows[0]["difference"], 80_75_210 - 96_81_360)
++    # Doosre bucket me har put change +2,00,000 -> difference 6,00,000 badha
++    self.assertEqual(rows[1]["change"], 600_000)
++    self.assertEqual(rows[1]["runs"], 4)          # 5L-15L => 4 runs
++    self.assertEqual(rows[1]["reversal"], "BULLISH")
++
++  def test_available_dates(self):
++    self._write(self._fixed())
++    self.assertEqual(oi.available_dates("NIFTY"), ["2026-12-22"])
++
++  def test_history_endpoint_shape(self):
++    self._write(self._fixed())
++    payload = oi.history("NIFTY", "2026-12-22")
++    self.assertEqual(payload["samples"][0]["time"], "10:00:00")
++    self.assertEqual(payload["samples"][0]["strikes"], 5)
++
++
++def _sequence(increments, strike=25_800.0, start_spot=25_800.0):
++  """Buckets banao jahan har bucket ka change in difference = increments[i].
++
++  Pehla sample baseline (difference 0) hota hai, isliye har increment apne
++  bucket me "change" ban ke aata hai.
++  """
++  samples = []
++  base = datetime(2026, 12, 22, 9, 21, tzinfo=IST)
++  cumulative = 0
++  samples.append(_snapshot(start_spot,
++                           {int(strike): (1_000_000, 1_000_000, 0, 0, 0, 0)}, base))
++  for position, step in enumerate(increments):
++    cumulative += step
++    rows = {int(strike): (1_000_000, 1_000_000, 0, cumulative, 0, 0)}
++    samples.append(_snapshot(start_spot, rows,
++                             base + timedelta(minutes=3 * (position + 1))))
++  return samples
++
++
++class RunConfirmationTest(unittest.TestCase):
++  """Video 1 ke examples: 1 run x3, 4 runs x2, 6 runs x1, tolerance."""
++
++  def setUp(self):
++    self.tmp = tempfile.TemporaryDirectory()
++    self.addCleanup(self.tmp.cleanup)
++    patch.object(oi, "HISTORY_DIR", Path(self.tmp.name)).start()
++    self.addCleanup(patch.stopall)
++    oi._samples_cache.clear()
++
++  def rows(self, increments):
++    for sample in _sequence(increments):
++      oi._append_sample("NIFTY", oi._compact_sample(sample))
++    # baseline bucket (change 0) hata do
++    return oi._bucket_rows("NIFTY", datetime(2026, 12, 22).date(), 3, [25_800.0])[1:]
++
++  def test_one_run_needs_three(self):
++    rows = self.rows([100_000, 200_000, 300_000])   # 3 lakh, 2 lakh, 4 lakh type
++    self.assertEqual([row["runs_level"] for row in rows], ["one", "one", "one"])
++    self.assertFalse(rows[0]["confirmed"])
++    self.assertFalse(rows[1]["confirmed"])
++    self.assertTrue(rows[2]["confirmed"])
++    self.assertEqual(rows[2]["confirm_count"], 3)
++
++  def test_four_runs_needs_two(self):
++    rows = self.rows([800_000, 900_000])            # 8 lakh, 9 lakh
++    self.assertEqual(rows[0]["runs_label"], "4 runs")
++    self.assertFalse(rows[0]["confirmed"])
++    self.assertTrue(rows[1]["confirmed"])
++    self.assertEqual(rows[1]["confirm_count"], 2)
++
++  def test_six_runs_needs_one(self):
++    rows = self.rows([1_700_000])                   # 17 lakh
++    self.assertEqual(rows[0]["runs_label"], "6 runs")
++    self.assertTrue(rows[0]["confirmed"])
++
++  def test_six_lakh_plus_ten_lakh_is_four_runs(self):
++    rows = self.rows([600_000, 1_000_000])          # video ka sawaal
++    self.assertEqual([row["runs_label"] for row in rows], ["4 runs", "4 runs"])
++    self.assertTrue(rows[1]["confirmed"])
++
++  def test_tolerance_six_runs(self):
++    rows = self.rows([1_461_000])                   # 14.61 lakh -> 6 runs (concession)
++    self.assertEqual(rows[0]["runs_label"], "6 runs")
++    self.assertTrue(rows[0]["confirmed"])
++
++  def test_opposite_colour_resets_streak(self):
++    rows = self.rows([100_000, -200_000, -300_000])
++    self.assertEqual(rows[0]["confirm_count"], 1)
++    self.assertEqual(rows[1]["confirm_count"], 1)   # colour badla -> reset
++    self.assertEqual(rows[2]["confirm_count"], 2)   # ab 2 negative
++    self.assertFalse(rows[2]["confirmed"])
++
++  def test_dot_ball_resets_streak(self):
++    rows = self.rows([100_000, 200_000, 50_000, 300_000, 200_000])
++    self.assertEqual(rows[2]["runs_level"], "dot")
++    self.assertEqual(rows[3]["confirm_count"], 1)
++    self.assertFalse(rows[3]["confirmed"])
++
++
++def _row(spot, change, difference, confirmed, runs_level="six", signal="6 runs confirmed"):
++  return {"spot": spot, "change": change, "difference": difference,
++          "runs_level": runs_level, "signal": signal, "confirmed": confirmed,
++          "has_previous": True}
++
++
++class TradePlanTest(unittest.TestCase):
++  """Video 1: sirf 100-level par, candle+data match, SL 25, Gann targets."""
++
++  def setUp(self):
++    self.hundred = oi.hundred_levels(25_780.0, above=5, below=5)
++    self.gann = oi.gann_levels(25_780.0, above=6, below=6)
++    self.market = {"open": True, "note": "live"}
++    self.session = oi._session_info(datetime(2026, 12, 22, 9, 45, tzinfo=IST))
++
++  def test_resistance_trade_at_level(self):
++    rows = [
++        _row(25_812.0, -100_000, -400_000, False, "one", "1 run 1/3"),
++        _row(25_796.0, -900_000, -1_300_000, True),
++    ]
++    plan = oi._trade_plan(25_796.0, rows, self.hundred, self.gann, {}, self.market, self.session)
++    self.assertEqual(plan["direction"], "PUT buy (resistance trade)")
++    self.assertTrue(plan["trade_ready"])
++    self.assertEqual(plan["stop_loss"]["price"], 25_821.0)
++    self.assertTrue(plan["targets"])
++    self.assertLess(plan["targets"][0]["price"], 25_796.0)
++
++  def test_no_trade_between_levels(self):
++    rows = [_row(25_850.0, -900_000, -1_300_000, True),
++            _row(25_852.0, -900_000, -1_300_000, True)]
++    plan = oi._trade_plan(25_852.0, rows, self.hundred, self.gann, {}, self.market, self.session)
++    self.assertEqual(plan["direction"], "NO TRADE")
++    self.assertFalse(plan["trade_ready"])
++    self.assertIn("beech", plan["reason"])
++
++  def test_dot_ball_blocks_trade(self):
++    rows = [_row(25_808.0, -40_000, -40_000, False, "dot", "dot ball"),
++            _row(25_796.0, -60_000, -100_000, False, "dot", "dot ball")]
++    plan = oi._trade_plan(25_796.0, rows, self.hundred, self.gann, {}, self.market, self.session)
++    self.assertEqual(plan["direction"], "NO TRADE")
++    self.assertIn("bucket", plan["reason"].lower())
++
++  def test_candle_data_mismatch_blocks(self):
++    # spot upar gaya (+), par data negative -> match nahi
++    rows = [_row(25_790.0, -900_000, -1_300_000, True),
++            _row(25_798.0, -900_000, -1_300_000, True)]
++    plan = oi._trade_plan(25_798.0, rows, self.hundred, self.gann, {}, self.market, self.session)
++    self.assertEqual(plan["direction"], "NO TRADE")
++    self.assertIn("direction", plan["reason"].lower())
++
++  def test_support_trade_with_retracement(self):
++    rows = [
++        _row(25_796.0, 200_000, 500_000, True, "one", "1 run 3/3"),
++        _row(25_812.0, 900_000, 1_400_000, True),
++    ]
++    plan = oi._trade_plan(25_812.0, rows, self.hundred, self.gann, {}, self.market, self.session)
++    self.assertEqual(plan["direction"], "CALL buy (support trade)")
++    self.assertEqual(plan["stop_loss"]["price"], 25_787.0)
++    self.assertEqual(plan["data_sign"], "bullish")
++    self.assertGreater(plan["targets"][0]["price"], 25_812.0)
++
++  def test_sideways_exit_warning(self):
++    rows = [_row(25_795.0, -900_000, -1_300_000, True),
++            _row(25_796.0, -900_000, -1_300_000, True),
++            _row(25_797.0, -900_000, -1_300_000, True)]
++    plan = oi._trade_plan(25_797.0, rows, self.hundred, self.gann, {}, self.market, self.session)
++    self.assertTrue(any("Sideways" in item for item in plan["exit_warnings"]))
++
++  def test_session_window(self):
++    evening = oi._session_info(datetime(2026, 12, 22, 18, 0, tzinfo=IST))
++    self.assertFalse(evening["morning_window"])
++    morning = oi._session_info(datetime(2026, 12, 22, 9, 20, tzinfo=IST))
++    self.assertTrue(morning["morning_window"])
++    self.assertTrue(morning["warmup"])
++
++
++class LevelsTest(unittest.TestCase):
++
++  def test_hundred_levels_bracket_price(self):
++    levels = oi.hundred_levels(25_787.0, above=2, below=2)
++    prices = [level["price"] for level in levels]
++    self.assertIn(25_800, prices)
++    self.assertIn(25_700, prices)
++    self.assertEqual(prices, sorted(prices))
++
++  def test_gann_levels_bracket_price(self):
++    levels = oi.gann_levels(25_787.0, above=3, below=3)
++    above = [l["price"] for l in levels if l["price"] > 25_787.0]
++    below = [l["price"] for l in levels if l["price"] < 25_787.0]
++    self.assertTrue(above and below)
++    self.assertTrue(all(price < 26_400 for price in above))
++
++  def test_gann_formula_matches_pine(self):
++    # (sqrt(price) + n*0.25)^2, 5 par round — Pine script ka same formula
++    price = 25_787.0
++    import math
++    expected = round((math.sqrt(price) + 0.25) ** 2 / 5) * 5
++    levels = oi.gann_levels(price, above=1, below=0)
++    self.assertEqual(levels[0]["price"], round(expected, 2))
++
++
++class StructurePayloadTest(unittest.TestCase):
++
++  def setUp(self):
++    self.tmp = tempfile.TemporaryDirectory()
++    self.addCleanup(self.tmp.cleanup)
++    patch.object(oi, "HISTORY_DIR", Path(self.tmp.name)).start()
++    self.addCleanup(patch.stopall)
++    oi._samples_cache.clear()
++    snapshot = _snapshot(25_787.0, BASE_ROWS)
++    patch.object(oi, "_latest_snapshot", lambda index: snapshot).start()
++    patch.object(oi, "_index_meta", lambda index: {
++        "day_high": 25_850.0, "day_low": 25_700.0, "prev_close": 25_760.0, "open": 25_765.0,
++    }).start()
++    patch.object(oi, "SAMPLER_ENABLED", False).start()
++
++  def test_payload_keys(self):
++    payload = oi.structure("NIFTY")
++    for key in ("spot", "atm", "three_strike", "ladder", "intraday", "levels",
++                "setup", "market", "history", "key_levels"):
++      self.assertIn(key, payload)
++    self.assertEqual(payload["three_strike"]["totals"]["call_chg"], 96_81_360)
++    self.assertEqual(payload["three_strike"]["totals"]["put_chg"], 80_75_210)
++    self.assertEqual(len(payload["three_strike"]["rows"]), 3)
++    self.assertEqual(len(payload["intraday"]["rows"]), 1)
++    self.assertTrue(payload["ladder"])
++    self.assertIn("verdict", payload["ladder"][0])
++
++  def test_center_strike_selection(self):
++    payload = oi.structure("NIFTY", center=25_850)
++    self.assertEqual(payload["three_strike"]["center"], 25_850)
++    self.assertEqual(payload["three_strike"]["rows"][0]["strike"], 25_850)
++
++  def test_bad_index(self):
++    with self.assertRaises(Exception):
++      oi.structure("MIDCAP")
++
++
++if __name__ == "__main__":
++  unittest.main()
+diff --git a/test_webpage_layout.py b/test_webpage_layout.py
+new file mode 100644
+index 0000000..6af8882
+--- /dev/null
++++ b/test_webpage_layout.py
+@@ -0,0 +1,109 @@
++"""Purana "Option Chain" tab pehle jaisa hi chale — iska regression test.
++
++Agar koi future edit purane tab ka markup / JS / IDs todta hai, ye test fail hoga.
++"""
++
++import re
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent
++PAGE = (ROOT / "webpage.html").read_text(encoding="utf-8")
++PANEL = (ROOT / "oi_panel.html").read_text(encoding="utf-8")
++
++
++def ids(html):
++    return re.findall(r'id="([^"]+)"', html)
++
++
++def script_of(html):
++    return "\n".join(re.findall(r"<script>(.*?)</script>", html, re.S))
++
++
++OLD_IDS = [
++    "optionChainTable", "put_call_ratio", "table-tools", "live-status",
++    "quote-status", "upstox-controls", "upstox-status", "connectUpstox",
++    "disconnectUpstox", "resetColumnWidths",
++    "nifty_value", "banknifty_value", "finnifty_value", "sensex_value",
++]
++
++OLD_FUNCTIONS = [
++    "fetchTable", "fetchQuotes", "renderPcr", "setupResizableColumns",
++    "enableRowSelection", "startAutoRefresh", "resetColumnWidths",
++    "saveWidths", "setColumnWidth", "resizeColumn", "updateUpstoxStatus",
++    "disconnectUpstox", "formatUpdatedAt", "setLiveStatus",
++]
++
++
++class OldTabIntactTest(unittest.TestCase):
++
++  def test_old_ids_present(self):
++    present = set(ids(PAGE))
++    for element_id in OLD_IDS:
++      self.assertIn(element_id, present, element_id + " gayab hai")
++
++  def test_old_functions_present(self):
++    script = script_of(PAGE)
++    for name in OLD_FUNCTIONS:
++      self.assertIn("function " + name, script, name + "() gayab hai")
++
++  def test_old_features_present(self):
++    # auto refresh, drag-to-resize, row select, PCR + quotes
++    self.assertIn("AUTO_REFRESH_MS", PAGE)
++    self.assertIn("column-resize-handle", PAGE)
++    self.assertIn("option-chain-row-selected", PAGE)
++    self.assertIn('fetch("/quotes"', script_of(PAGE))
++    self.assertIn('fetch("/upstox/status"', script_of(PAGE))
++
++  def test_old_view_wrapped_not_rewritten(self):
++    self.assertEqual(PAGE.count('<div id="view-option-chain"'), 1)
++    self.assertEqual(PAGE.count('<div id="view-oi-structure"'), 1)
++    self.assertEqual(PAGE.count('{% include "oi_panel.html" %}'), 1)
++    self.assertEqual(PAGE.count('class="app-tab'), 2)
++    # purana h1 aur index buttons waise hi
++    self.assertIn("<h1>Option Chain Analysis</h1>", PAGE)
++    self.assertEqual(PAGE.count("class=\"index-button\""), 4)
++
++  def test_option_chain_view_is_default(self):
++    # OI view default me hidden, option chain visible
++    self.assertIn('<div id="view-oi-structure" class="app-view" hidden>', PAGE)
++    self.assertIn('<div id="view-option-chain" class="app-view">', PAGE)
++    self.assertIn('class="app-tab active"', PAGE)
++
++
++class NoIdClashTest(unittest.TestCase):
++
++  def test_panel_ids_do_not_collide(self):
++    page_ids = set(ids(PAGE))
++    panel_ids = set(ids(PANEL))
++    clash = page_ids & panel_ids
++    self.assertEqual(clash, set(), "ID clash: " + ", ".join(sorted(clash)))
++
++  def test_panel_is_namespaced(self):
++    for element_id in ids(PANEL):
++      self.assertTrue(element_id.startswith(("oi-", "view-")) or element_id in ("app-tabs",),
++                      element_id + " ka prefix oi- nahi hai")
++
++  def test_no_duplicate_ids_after_include(self):
++    combined = ids(PAGE) + ids(PANEL)
++    duplicates = {value for value in combined if combined.count(value) > 1}
++    self.assertEqual(duplicates, set())
++
++
++class TemplateRenderTest(unittest.TestCase):
++
++  def test_flask_renders_both_tabs(self):
++    import main
++    with main.app.test_request_context("/"):
++      html = main.render_template("webpage.html")
++    self.assertIn("Option Chain Analysis", html)
++    self.assertIn('id="optionChainTable"', html)
++    self.assertIn('id="oi-structure"', html)
++    self.assertIn('id="oi-intraday"', html)
++    self.assertNotIn("{% include", html)
++    self.assertIn("view-option-chain", html)
++    self.assertIn("view-oi-structure", html)
++
++
++if __name__ == "__main__":
++  unittest.main()
+diff --git a/webpage.html b/webpage.html
+index a4b1ea5..a79fdaf 100644
+--- a/webpage.html
++++ b/webpage.html
+@@ -235,6 +235,14 @@
+ </head>
+ 
+ <body bgcolor="darkcyan">
++    <nav id="app-tabs" role="tablist">
++        <button class="app-tab active" type="button" data-view="view-option-chain"
++            role="tab">Option Chain</button>
++        <button class="app-tab" type="button" data-view="view-oi-structure"
++            role="tab">OI Structure</button>
++    </nav>
++
++    <div id="view-option-chain" class="app-view">
+     <h1>Option Chain Analysis</h1>
+ 
+     <script>
+@@ -760,6 +768,11 @@
+     </div>
+     <br>
+     <br>
++    </div>
++
++    <div id="view-oi-structure" class="app-view" hidden>
++        {% include "oi_panel.html" %}
++    </div>
+ </body>
+ 
+ </html>

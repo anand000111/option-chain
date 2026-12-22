@@ -1,0 +1,201 @@
+//@version=5
+// ═══════════════════════════════════════════════════════════════════════════
+//  RSLEVEL – Gann Levels
+//  Video / IndexOI dashboard ke chart levels, TradingView ke liye.
+//
+//  Kya milta hai:
+//    • Gann Levels        -> ( √anchor ± n·step )² , 5 par round (Square of 9 style)
+//    • 100-Interval Levels-> 100/200 point grid (ceil/floor se start)
+//    • Previous Day High / Low
+//    • Nearest level info table + alert on level cross
+//
+//  Dashboard (LOCa "OI Structure" tab) bilkul yahi formula use karta hai
+//  (oi_structure.gann_levels / hundred_levels), isliye table aur chart ke
+//  levels match karte hain.
+// ═══════════════════════════════════════════════════════════════════════════
+
+indicator("RSLEVEL - Gann Levels", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+// ─────────────────────────────── Inputs ──────────────────────────────────
+grpGann = "Gann Levels"
+showGann   = input.bool(true, "Show Gann Levels", group = grpGann)
+gannCount  = input.int(20, "Levels Above / Below", minval = 1, maxval = 40, group = grpGann)
+gannColor  = input.color(#7B3FE4, "Gann Line Color", group = grpGann)
+gannWidth  = input.int(1, "Gann Line Width", minval = 1, maxval = 4, group = grpGann)
+
+grpCent = "100-Interval Levels"
+showCent   = input.bool(true, "Show 100-Interval Levels", group = grpCent)
+centCount  = input.int(20, "Levels Above / Below", minval = 1, maxval = 40, group = grpCent)
+centColor  = input.color(#000000, "100-Interval Color", group = grpCent)
+centWidth  = input.int(2, "100-Interval Line Width", minval = 1, maxval = 4, group = grpCent)
+
+grpPrev = "Previous Day Levels"
+showPrev      = input.bool(false, "Show Prev Day High/Low", group = grpPrev)
+prevHighColor = input.color(#F23645, "Prev Day High Color", group = grpPrev)
+prevLowColor  = input.color(#089981, "Prev Day Low Color", group = grpPrev)
+
+grpSet = "Level Settings"
+anchorMode = input.string("Prev Close", "Anchor for levels",
+     options = ["Prev Close", "Session Open", "Current Price"], group = grpSet)
+gannStep   = input.float(0.25, "Gann step (√ points)", minval = 0.03125, maxval = 1.0,
+     step = 0.03125, group = grpSet, tooltip = "0.25 ≈ 80-100 point spacing NIFTY par. Chhota step = lines paas-paas.")
+roundTo    = input.float(5.0, "Round levels to nearest", minval = 0, step = 1, group = grpSet)
+centStep   = input.int(100, "100-Interval step (points)", minval = 10, maxval = 1000, step = 10,
+     group = grpSet)
+showLabels = input.bool(true, "Show price labels", group = grpSet)
+showTable  = input.bool(true, "Show info table", group = grpSet)
+alertCross = input.bool(false, "Alert on level cross", group = grpSet)
+
+// ─────────────────────────────── Data ────────────────────────────────────
+pdHigh  = request.security(syminfo.tickerid, "D", high[1],  lookahead = barmerge.lookahead_on)
+pdLow   = request.security(syminfo.tickerid, "D", low[1],   lookahead = barmerge.lookahead_on)
+pdClose = request.security(syminfo.tickerid, "D", close[1], lookahead = barmerge.lookahead_on)
+
+newSession = timeframe.isintraday ? ta.change(time("D")) != 0 : ta.change(time) != 0
+
+var float sessionOpen  = na
+var int   sessionStart = bar_index
+if newSession
+    sessionOpen  := open
+    sessionStart := bar_index
+
+// Anchor price — isi se dono level families banti hain.
+float anchor = switch anchorMode
+    "Prev Close"   => nz(pdClose, close)
+    "Session Open" => nz(sessionOpen, open)
+    => close
+
+// ─────────────────────────────── Helpers ─────────────────────────────────
+f_round(float value) =>
+    roundTo > 0 ? math.round(value / roundTo) * roundTo : value
+
+// Gann: (√anchor ± n·step)²  →  dashboard ke gann_levels() jaisa hi
+f_gann(int index) =>
+    float root = math.sqrt(math.max(anchor, 0))
+    float value = math.pow(root + index * gannStep, 2)
+    f_round(value)
+
+// 100-interval grid: floor(anchor / step) * step
+f_hundred(int index) =>
+    float base = math.floor(anchor / centStep) * centStep
+    base + index * centStep
+
+f_clearLines(line[] lines) =>
+    if array.size(lines) > 0
+        for i = 0 to array.size(lines) - 1
+            line.delete(array.get(lines, i))
+        array.clear(lines)
+
+f_clearLabels(label[] labels) =>
+    if array.size(labels) > 0
+        for i = 0 to array.size(labels) - 1
+            label.delete(array.get(labels, i))
+        array.clear(labels)
+
+// ─────────────────────────────── Storage ─────────────────────────────────
+var line[]  gannLines  = array.new_line()
+var line[]  centLines  = array.new_line()
+var line[]  prevLines  = array.new_line()
+var label[] gannTags   = array.new_label()
+var label[] centTags   = array.new_label()
+var label[] prevTags   = array.new_label()
+var float   lastAnchor = na
+var bool    firstDraw  = true
+
+// ─────────────────────────────── Drawing ─────────────────────────────────
+f_draw(line[] lines, label[] tags, float price, color lineColor, int width, string tag,
+       bool withLabel) =>
+    line ln = line.new(x1 = sessionStart, y1 = price, x2 = bar_index + 20, y2 = price,
+         xloc = xloc.bar_index, color = lineColor, width = width, style = line.style_dashed)
+    array.push(lines, ln)
+    if withLabel
+        label lb = label.new(x = bar_index + 20, y = price,
+             text = tag + "  " + str.tostring(price, format.mintick),
+             style = label.style_none, textcolor = lineColor, size = size.small,
+             xloc = xloc.bar_index)
+        array.push(tags, lb)
+
+// Sirf tab redraw karo jab anchor meaningful taur par badle (performance)
+bool needDraw = barstate.islast and not na(anchor) and (firstDraw or newSession or
+     na(lastAnchor) or math.abs(anchor - lastAnchor) >= math.max(centStep * 0.5, 1))
+
+if needDraw
+    f_clearLines(gannLines)
+    f_clearLabels(gannTags)
+    f_clearLines(centLines)
+    f_clearLabels(centTags)
+
+    if showGann
+        for i = 1 to gannCount
+            f_draw(gannLines, gannTags, f_gann(i), gannColor, gannWidth, "+" + str.tostring(i), showLabels)
+        for i = 1 to gannCount
+            float below = f_gann(-i)
+            if below > 0
+                f_draw(gannLines, gannTags, below, gannColor, gannWidth, "-" + str.tostring(i), showLabels)
+
+    if showCent
+        for i = 1 to centCount
+            f_draw(centLines, centTags, f_hundred(i), centColor, centWidth, "100", showLabels)
+        for i = 0 to centCount
+            f_draw(centLines, centTags, f_hundred(-i), centColor, centWidth, "100", showLabels)
+
+    lastAnchor := anchor
+    firstDraw  := false
+
+// Previous day high / low — har session par dobara
+if barstate.islast and showPrev
+    f_clearLines(prevLines)
+    f_clearLabels(prevTags)
+    if not na(pdHigh)
+        f_draw(prevLines, prevTags, pdHigh, prevHighColor, 2, "PDH", showLabels)
+    if not na(pdLow)
+        f_draw(prevLines, prevTags, pdLow, prevLowColor, 2, "PDL", showLabels)
+
+// ─────────────────────────── Nearest levels + alerts ─────────────────────
+f_nearestHundred(float ref, bool upward) =>
+    float raw = upward ? math.ceil(ref / centStep) * centStep : math.floor(ref / centStep) * centStep
+    raw == ref ? (upward ? raw + centStep : raw - centStep) : raw
+
+f_nearestGann(float ref, bool upward) =>
+    float root = math.sqrt(math.max(ref, 0))
+    float k = upward ? math.ceil(root / gannStep) : math.floor(root / gannStep)
+    float candidate = f_round(math.pow(k * gannStep, 2))
+    candidate == ref ? f_round(math.pow((k + (upward ? 1 : -1)) * gannStep, 2)) : candidate
+
+float nearest100Up  = f_nearestHundred(close, true)
+float nearest100Dn  = f_nearestHundred(close, false)
+float nearestGannUp = f_nearestGann(close, true)
+float nearestGannDn = f_nearestGann(close, false)
+
+float lvlAbove = math.min(nearest100Up, nearestGannUp)
+float lvlBelow = math.max(nearest100Dn, nearestGannDn)
+
+if alertCross
+    if ta.crossover(close, lvlAbove)
+        alert("RSLEVEL: close level ke upar " + str.tostring(lvlAbove, format.mintick), alert.freq_once_per_bar_close)
+    if ta.crossunder(close, lvlBelow)
+        alert("RSLEVEL: close level ke neeche " + str.tostring(lvlBelow, format.mintick), alert.freq_once_per_bar_close)
+
+// ─────────────────────────────── Info table ──────────────────────────────
+var table info = table.new(position.top_right, 2, 7, border_width = 1)
+if showTable and barstate.islast
+    table.cell(info, 0, 0, "RSLEVEL", text_color = color.white, bgcolor = #7B3FE4,
+         text_size = size.small)
+    table.cell(info, 1, 0, "Gann Levels", text_color = color.white, bgcolor = #7B3FE4,
+         text_size = size.small)
+    table.cell(info, 0, 1, "Spot", text_size = size.small)
+    table.cell(info, 1, 1, str.tostring(close, format.mintick), text_size = size.small)
+    table.cell(info, 0, 2, "Anchor (" + anchorMode + ")", text_size = size.small)
+    table.cell(info, 1, 2, str.tostring(anchor, format.mintick), text_size = size.small)
+    table.cell(info, 0, 3, "Gann above / below", text_size = size.small)
+    table.cell(info, 1, 3, str.tostring(nearestGannUp, format.mintick) + " / " +
+         str.tostring(nearestGannDn, format.mintick), text_size = size.small)
+    table.cell(info, 0, 4, "100-lvl above / below", text_size = size.small)
+    table.cell(info, 1, 4, str.tostring(nearest100Up, format.mintick) + " / " +
+         str.tostring(nearest100Dn, format.mintick), text_size = size.small)
+    table.cell(info, 0, 5, "Prev day high", text_size = size.small)
+    table.cell(info, 1, 5, str.tostring(pdHigh, format.mintick), text_size = size.small,
+         text_color = prevHighColor)
+    table.cell(info, 0, 6, "Prev day low", text_size = size.small)
+    table.cell(info, 1, 6, str.tostring(pdLow, format.mintick), text_size = size.small,
+         text_color = prevLowColor)
