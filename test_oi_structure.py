@@ -310,6 +310,14 @@ FAKE_BREADTH = {
 
 class BreadthTest(unittest.TestCase):
 
+  def setUp(self):
+    oi._BREADTH_NSE_DEAD = False
+    oi.dp._payload_cache.clear()
+
+  def tearDown(self):
+    oi._BREADTH_NSE_DEAD = False
+    oi.dp._payload_cache.clear()
+
   def test_counts_and_verdict(self):
     with patch.object(dp, "_nse_json", lambda path, params=None: FAKE_BREADTH):
       oi.dp._payload_cache.clear()
@@ -322,8 +330,53 @@ class BreadthTest(unittest.TestCase):
     self.assertEqual(breadth["verdict"], "BULLISH")
     self.assertEqual(breadth["stocks"][0]["symbol"], "AAA")
 
-  def test_sensex_unavailable(self):
-    self.assertFalse(oi.market_breadth("SENSEX")["available"])
+  def test_nse_down_uses_yahoo_fallback(self):
+    """NSE ka equity-stockIndices 404 de raha hai -> Yahoo spark fallback chale."""
+    def boom(path, params=None):
+      raise AssertionError("NSE fail hona chahiye")
+    fake = {"RELIANCE": (1.4, 2_900.0), "TCS": (-0.9, 3_400.0), "INFY": (0.1, 1_500.0)}
+    with patch.object(dp, "_nse_json", boom), \
+         patch.object(oi, "_yahoo_quote_changes", lambda syms: {k: fake[k] for k in syms if k in fake}):
+      oi.dp._payload_cache.clear()
+      breadth = oi.market_breadth("NIFTY")
+    self.assertTrue(breadth["available"])
+    self.assertEqual(breadth["total"], 3)           # sirf jinke data mile
+    self.assertEqual(breadth["rising"], 1)
+    self.assertEqual(breadth["falling"], 1)
+    self.assertEqual(breadth["flat"], 1)
+    self.assertEqual(breadth["verdict"], "NEUTRAL")
+    self.assertIn("Yahoo", breadth["source"])
+
+  def test_sensex_breadth_via_yahoo(self):
+    def boom(path, params=None):
+      raise AssertionError("SENSEX NSE par nahi jaana chahiye")
+    with patch.object(dp, "_nse_json", boom), \
+         patch.object(oi, "_yahoo_quote_changes", lambda syms: {s: (0.5, 100.0) for s in syms[:10]}):
+      oi.dp._payload_cache.clear()
+      breadth = oi.market_breadth("SENSEX")
+    self.assertTrue(breadth["available"])
+    self.assertEqual(breadth["total"], 10)
+    self.assertEqual(breadth["verdict"], "BULLISH")
+
+  def test_safe_wrappers_never_raise(self):
+    def boom(index):
+      raise RuntimeError("feed phat gaya")
+    with patch.object(oi, "market_breadth", boom), patch.object(oi, "index_strip", boom):
+      breadth = oi._safe_breadth("NIFTY")
+      strip = oi._safe_strip()
+    self.assertFalse(breadth["available"])
+    self.assertIn("error", breadth["reason"].lower())
+    self.assertEqual(strip, [])
+
+  def test_nothing_available_returns_reason(self):
+    def boom(path, params=None):
+      raise AssertionError("NSE down")
+    with patch.object(dp, "_nse_json", boom), \
+         patch.object(oi, "_yahoo_quote_changes", lambda syms: {}):
+      oi.dp._payload_cache.clear()
+      breadth = oi.market_breadth("NIFTY")
+    self.assertFalse(breadth["available"])
+    self.assertIn("reason", breadth)
 
   def test_index_strip(self):
     fake = {"data": [
@@ -368,6 +421,118 @@ class BiasHoldTest(unittest.TestCase):
 
   def test_empty(self):
     self.assertIsNone(oi._bias_hold([], 3)["held_for"])
+
+
+class GammaTest(unittest.TestCase):
+
+  def test_expiry_parsing(self):
+    now = datetime(2026, 12, 22, 10, 0, tzinfo=IST)
+    days = oi._days_to_expiry("24-Dec-2026", now)
+    self.assertAlmostEqual(days, 2.23, places=1)
+    self.assertEqual(oi._days_to_expiry("garbage", now), 7.0)
+    # expiry beet gayi -> minimum 0.5 din (gamma blow-up se bachne ke liye)
+    self.assertEqual(oi._days_to_expiry("20-Dec-2026", now), 0.5)
+
+  def test_gamma_peaks_at_atm(self):
+    atm = oi._bs_gamma(25_800, 25_800, 12.0, 7 / 365)
+    far = oi._bs_gamma(25_800, 27_000, 12.0, 7 / 365)
+    self.assertGreater(atm, far)
+    self.assertGreater(atm, 0)
+    self.assertEqual(oi._bs_gamma(25_800, 25_800, 0.0, 7 / 365), 0.0)
+
+  def test_gex_profile_shape(self):
+    snapshot = _snapshot(25_787.0, BASE_ROWS)
+    snapshot["expiry"] = "24-Dec-2026"
+    for index, row in enumerate(snapshot["strikes"].values()):
+      row["call_iv"] = 12.0 + (index % 3)
+      row["put_iv"] = 13.0 + (index % 3)
+    profile = oi.gex_profile(snapshot, sorted(snapshot["strikes"]), 25_787.0)
+    self.assertTrue(profile["available"])
+    self.assertIn(profile["regime"], ("LONG GAMMA", "SHORT GAMMA"))
+    self.assertEqual(len(profile["rows"]), len(snapshot["strikes"]))
+    for row in profile["rows"]:
+      self.assertIn("net_gex", row)
+
+  def test_gex_without_iv_says_why(self):
+    snapshot = _snapshot(25_787.0, BASE_ROWS)
+    for row in snapshot["strikes"].values():
+      row["call_iv"] = 0.0
+      row["put_iv"] = 0.0
+    profile = oi.gex_profile(snapshot, sorted(snapshot["strikes"]), 25_787.0)
+    self.assertFalse(profile["available"])
+    self.assertIn("IV", profile["reason"])
+
+
+class ReversalTest(unittest.TestCase):
+
+  def test_fresh_writing_labels(self):
+    self.assertEqual(oi.fresh_writing(100, 50), "both building")
+    self.assertEqual(oi.fresh_writing(-100, -50), "unwind")
+    self.assertEqual(oi.fresh_writing(100, -50), "CE fresh writing")
+    self.assertEqual(oi.fresh_writing(-100, 50), "PE fresh writing")
+    self.assertEqual(oi.fresh_writing(0, 0), "flat")
+
+  def test_reversal_levels(self):
+    snapshot = _snapshot(25_787.0, BASE_ROWS)
+    strikes = sorted(snapshot["strikes"])
+    meta = oi._reversal_levels(snapshot, strikes, 25_787.0)
+    if meta["upper"] is not None:
+      self.assertGreaterEqual(meta["upper"], 25_787.0)
+    if meta["lower"] is not None:
+      self.assertLessEqual(meta["lower"], 25_787.0)
+    self.assertEqual(len(meta["rows"]), len(strikes))
+
+
+class PulseTest(unittest.TestCase):
+
+  def test_no_samples_returns_reason(self):
+    with patch.object(oi, "_load_day", lambda index, day, limit=None: []):
+      pulse = oi.oi_pulse("NIFTY")
+    self.assertFalse(pulse["available"])
+    self.assertIn("reason", pulse)
+
+  def test_spikes_and_unwinds(self):
+    stamps = ["2026-12-22T10:00:00", "2026-12-22T10:03:00"]
+    samples = [
+        {"t": stamps[0], "spot": 25_780.0, "src": "test", "strikes": {
+            "25800": [1000, 2000, 100, 200, 50, 60],
+            "25900": [1500, 900, 300, 10, 40, 20]}},
+        {"t": stamps[1], "spot": 25_790.0, "src": "test", "strikes": {
+            "25800": [1400, 2400, 500, 600, 80, 90],
+            "25900": [1600, 800, 400, -60, 45, 15]}},
+    ]
+    with patch.object(oi, "_load_day", lambda index, day, limit=None: samples):
+      pulse = oi.oi_pulse("NIFTY", 3, lookback=1)
+    self.assertTrue(pulse["available"])
+    self.assertEqual(pulse["call_builds"][0]["strike"], 25800)   # call +400
+    self.assertEqual(pulse["call_builds"][0]["call_delta"], 400)
+    self.assertEqual(pulse["put_builds"][0]["strike"], 25800)    # put +400
+    self.assertEqual(pulse["unwinds"][0]["strike"], 25900)       # put -70
+    self.assertEqual(pulse["unwinds"][0]["put_delta"], -70)
+    self.assertIn("CE writers", pulse["verdict"])   # 500 vs 330 -> CE heavy
+
+
+class StraddleTest(unittest.TestCase):
+
+  def test_premium_and_breakeven(self):
+    snapshot = _snapshot(25_787.0, BASE_ROWS)
+    atm = min(snapshot["strikes"], key=lambda value: abs(value - 25_787.0))
+    snapshot["strikes"][atm]["call_ltp"] = 120.0
+    snapshot["strikes"][atm]["put_ltp"] = 80.0
+    straddle = oi._straddle(snapshot, 25_787.0)
+    self.assertTrue(straddle["available"])
+    self.assertEqual(straddle["premium"], 200.0)
+    self.assertEqual(straddle["upper_breakeven"], atm + 200.0)
+    self.assertEqual(straddle["lower_breakeven"], atm - 200.0)
+
+  def test_missing_ltp_says_why(self):
+    snapshot = _snapshot(25_787.0, BASE_ROWS)
+    for row in snapshot["strikes"].values():
+      row["call_ltp"] = 0.0
+      row["put_ltp"] = 0.0
+    straddle = oi._straddle(snapshot, 25_787.0)
+    self.assertFalse(straddle["available"])
+    self.assertIn("LTP", straddle["reason"])
 
 
 class LevelsTest(unittest.TestCase):

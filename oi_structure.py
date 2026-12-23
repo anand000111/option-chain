@@ -30,6 +30,11 @@ import math
 import os
 from threading import Event, Lock, Thread
 
+try:
+    import requests
+except Exception:  # noqa: BLE001 - requests dataparser ke through bhi available hai
+    requests = None  # type: ignore
+
 import dataparser as dp
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -39,7 +44,7 @@ SAMPLE_SECONDS = int(os.environ.get("OI_SAMPLE_SECONDS", "60") or 60)
 HISTORY_DAYS = int(os.environ.get("OI_HISTORY_DAYS", "15") or 15)
 TRACKED_INDEXES = [
     item.strip().upper()
-    for item in (os.environ.get("OI_TRACK_INDEXES") or "NIFTY").split(",")
+    for item in (os.environ.get("OI_TRACK_INDEXES") or "NIFTY,BANKNIFTY").split(",")
     if item.strip().upper() in LOT_FREE
 ]
 SAMPLER_ENABLED = os.environ.get("OI_SAMPLER", "1").lower() not in ("0", "false", "no")
@@ -341,6 +346,77 @@ _BREADTH_SYMBOLS = {
     "FINNIFTY": "NIFTY FIN SERVICE",
 }
 
+# NSE ka /api/equity-stockIndices kabhi-kabhi 404 deta hai (unhone hata diya).
+# Us case me Yahoo ke spark endpoint se wahi stocks ka % change le lete hain.
+_BREADTH_CONSTITUENTS = {
+    "NIFTY 50": ["RELIANCE", "HDFCBANK", "TCS", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL", "ITC",
+                 "LT", "KOTAKBANK", "AXISBANK", "HINDUNILVR", "BAJFINANCE", "MARUTI", "SUNPHARMA",
+                 "ASIANPAINT", "TITAN", "ULTRACEMCO", "WIPRO", "NESTLEIND", "ONGC", "NTPC",
+                 "POWERGRID", "TATAMOTORS", "TATASTEEL", "JSWSTEEL", "GRASIM", "CIPLA", "DRREDDY",
+                 "TECHM", "HCLTECH", "ADANIENT", "ADANIPORTS", "COALINDIA", "BPCL", "EICHERMOT",
+                 "HEROMOTOCO", "BAJAJ-AUTO", "BRITANNIA", "DIVISLAB", "APOLLOHOSP", "HINDALCO",
+                 "INDUSINDBK", "SHRIRAMFIN", "M&M", "TATACONSUM", "SBILIFE", "HDFCLIFE",
+                 "BAJAJFINSV", "LTIM"],
+    "NIFTY BANK": ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK",
+                   "BANKBARODA", "PNB", "AUBANK", "FEDERALBNK", "IDFCFIRSTB", "BANDHANBNK"],
+    "NIFTY FIN SERVICE": ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "BAJFINANCE",
+                          "BAJAJFINSV", "HDFCLIFE", "SBILIFE", "ICICIGI", "ICICIPRULI", "SBICARD",
+                          "HDFCAMC", "CHOLAFIN", "MUTHOOTFIN", "SHRIRAMFIN", "LICHSGFIN", "PFC",
+                          "RECLTD", "JIOFIN"],
+    "BSE SENSEX": ["RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "ITC", "LT", "SBIN",
+                   "BHARTIARTL", "AXISBANK", "KOTAKBANK", "HINDUNILVR", "BAJFINANCE", "MARUTI",
+                   "SUNPHARMA", "ASIANPAINT", "TITAN", "ULTRACEMCO", "WIPRO", "NESTLEIND", "NTPC",
+                   "POWERGRID", "TATAMOTORS", "TATASTEEL", "JSWSTEEL", "TECHM", "HCLTECH",
+                   "ADANIPORTS", "BAJAJFINSV", "INDUSINDBK", "M&M"],
+}
+
+# NSE ka breadth endpoint agar ek baar 404 de de to process ke baaki time
+# seedha Yahoo par jaao (warna har cold call ~5 s waste karti hai).
+_BREADTH_NSE_DEAD = False
+
+YAHOO_SPARK_URL = "https://query1.finance.yahoo.com/v8/finance/spark"
+YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; LOCa/1.0)"}
+YAHOO_CHUNK = 20
+
+
+def _yahoo_quote_changes(symbols: list[str]) -> dict:
+    """Yahoo spark se ek call me kai symbols ka % change (chunks of 20)."""
+    if requests is None:
+        return {}
+    changes = {}
+    for start in range(0, len(symbols), YAHOO_CHUNK):
+        batch = symbols[start:start + YAHOO_CHUNK]
+        # requests khud & ko %26 me encode karta hai; yahan manual encode karne se double ho jata hai
+        tickers = ",".join(s + ".NS" for s in batch)
+        try:
+            response = requests.get(
+                YAHOO_SPARK_URL,
+                params={"symbols": tickers, "range": "2d", "interval": "1d"},
+                headers=YAHOO_HEADERS,
+                timeout=12,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except Exception:  # noqa: BLE001 - ek chunk fail ho to baaki chalta rahe
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for symbol in batch:
+            row = payload.get(symbol + ".NS") or {}
+            percent = row.get("fulldayChangePercent")
+            last = row.get("fulldayPrice")
+            if percent is None:
+                previous = row.get("previousClose")
+                closes = [c for c in (row.get("close") or []) if c]
+                if previous and closes:
+                    percent = (closes[-1] - previous) / previous * 100.0
+                    last = last or closes[-1]
+            try:
+                changes[symbol] = (float(percent), float(last or 0))
+            except (TypeError, ValueError):
+                continue
+    return changes
+
 
 def index_strip() -> list[dict]:
     """INDICES table: NIFTY 50 / NIFTY BANK — last, change, %."""
@@ -373,40 +449,74 @@ def index_strip() -> list[dict]:
 
 
 def market_breadth(index: str) -> dict:
-    """50 stocks ka breadth: rising / falling / flat (±0.25%) + score breakdown."""
-    symbol = _BREADTH_SYMBOLS.get(index)
+    """Breadth: rising / falling / flat (±0.25 %) + score breakdown.
+
+    Pehle NSE ka 50-stock feed; wo 404/block ho jaye to Yahoo spark fallback
+    (SENSEX ka breadth bhi isi tarah milta hai).
+    """
+    symbol = _BREADTH_SYMBOLS.get(index, "BSE SENSEX" if index == "SENSEX" else None)
     if not symbol:
-        return {"available": False,
-                "reason": "SENSEX ke stocks ka breadth NSE feed me nahi hota."}
+        return {"available": False, "reason": "Is index ka breadth feed nahi hai."}
+
+    stocks: list[dict] = []
+    source = "NSE equity-stockIndices"
+
     def load():
         try:
             return dp._nse_json("/api/equity-stockIndices", {"index": symbol})
         except Exception as exc:  # noqa: BLE001
             return {"__error__": str(exc), "data": []}
 
-    try:
-        payload = dp._cached_payload("breadth:" + symbol, load, ttl=60)
-    except Exception as exc:  # noqa: BLE001
-        return {"available": False, "reason": str(exc) or "NSE breadth feed fail hui."}
-    if payload.get("__error__"):
-        return {"available": False,
-                "reason": "NSE breadth feed nahi mili (%s)." % str(payload["__error__"])[:80]}
-
-    stocks = []
-    for item in payload.get("data", []) or []:
-        if (item.get("priority") or 0) == 0 or item.get("symbol") == symbol:
-            continue
+    failure = ""
+    used_fallback = False
+    global _BREADTH_NSE_DEAD
+    payload = {"__error__": "NSE breadth endpoint pehle hi fail ho chuka hai.", "data": []}
+    if not _BREADTH_NSE_DEAD:
         try:
-            change = float(item.get("pChange") or 0)
-        except (TypeError, ValueError):
-            continue
-        stocks.append({
-            "symbol": item.get("symbol"),
-            "change": round(change, 2),
-            "last": round(float(item.get("lastPrice") or 0), 2),
-        })
+            payload = dp._cached_payload("breadth:" + symbol, load, ttl=60)
+        except Exception as exc:  # noqa: BLE001
+            payload = {"__error__": str(exc) or "NSE breadth feed fail hui.", "data": []}
+        if payload.get("__error__"):
+            _BREADTH_NSE_DEAD = True
+
+    if payload.get("__error__"):
+        failure = "NSE breadth feed nahi mili (%s)." % str(payload["__error__"])[:80]
+    else:
+        for item in payload.get("data", []) or []:
+            if (item.get("priority") or 0) == 0 or item.get("symbol") == symbol:
+                continue
+            try:
+                change = float(item.get("pChange") or 0)
+            except (TypeError, ValueError):
+                continue
+            stocks.append({
+                "symbol": item.get("symbol"),
+                "change": round(change, 2),
+                "last": round(float(item.get("lastPrice") or 0), 2),
+            })
+
     if not stocks:
-        return {"available": False, "reason": "NSE ne breadth ke liye stocks nahi bheje."}
+        constituents = _BREADTH_CONSTITUENTS.get(symbol) or []
+
+        def load_yahoo():
+            return _yahoo_quote_changes(constituents)
+
+        try:
+            changes = dp._cached_payload("yahoo-breadth:" + symbol, load_yahoo, ttl=60)
+        except Exception:  # noqa: BLE001
+            changes = {}
+        for name in constituents:
+            if name not in changes:
+                continue
+            percent, last = changes[name]
+            stocks.append({"symbol": name, "change": round(percent, 2), "last": round(last, 2)})
+        if stocks:
+            source = "Yahoo Finance (NSE prices)"
+            used_fallback = True
+
+    if not stocks:
+        return {"available": False,
+                "reason": failure or "Breadth ke liye stocks nahi mile."}
 
     rising = [row for row in stocks if row["change"] > BREADTH_FLAT_BAND]
     falling = [row for row in stocks if row["change"] < -BREADTH_FLAT_BAND]
@@ -421,13 +531,281 @@ def market_breadth(index: str) -> dict:
         "rising": len(rising),
         "falling": len(falling),
         "flat": len(flat),
-        "bullish_pct": round(100 * len(rising) / total),
+        "bullish_pct": round(100.0 * len(rising) / total, 1) if total else 0.0,
         "verdict": verdict,
         "band": BREADTH_FLAT_BAND,
         "stocks": sorted(stocks, key=lambda row: -row["change"]),
-        "source": "NSE equity-stockIndices",
-        "as_of": _now_ist().strftime("%d %b %H:%M"),
+        "source": source,
+        "as_of": datetime.now(IST).strftime("%d %b %H:%M"),
+        "note": ("NSE breadth feed down hai, isliye Yahoo se data liya." if used_fallback else None),
+        "debug": failure or None,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Gamma / GEX (Black-Scholes gamma, IV NSE se) + reversal levels + fresh writing
+# --------------------------------------------------------------------------- #
+_EXPIRY_FORMATS = ("%d-%b-%Y", "%d-%b-%y", "%Y-%m-%d", "%d-%m-%Y", "%d %b %Y", "%b %d %Y")
+
+
+def _days_to_expiry(expiry, now: datetime | None = None) -> float:
+    """Expiry string se din (kam se kam 0.5 din, warna gamma blow up)."""
+    moment = now or _now_ist()
+    if not expiry:
+        return 7.0
+    text = str(expiry).strip()
+    for fmt in _EXPIRY_FORMATS:
+        try:
+            day = datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        expiry_dt = day.replace(hour=15, minute=30, tzinfo=IST)
+        days = (expiry_dt - moment).total_seconds() / 86400.0
+        return max(days, 0.5)
+    return 7.0
+
+
+def _bs_gamma(spot: float, strike: float, iv_pct: float, years: float) -> float:
+    """Black-Scholes gamma (per 1 point move). IV percent me aati hai (12.4 = 12.4%)."""
+    if spot <= 0 or strike <= 0 or iv_pct <= 0 or years <= 0:
+        return 0.0
+    sigma = iv_pct / 100.0
+    vol_time = sigma * math.sqrt(years)
+    if vol_time <= 0:
+        return 0.0
+    d1 = (math.log(spot / strike) + 0.5 * sigma * sigma * years) / vol_time
+    return math.exp(-0.5 * d1 * d1) / (math.sqrt(2 * math.pi) * spot * vol_time)
+
+
+def gex_profile(snapshot: dict, strikes: list[float], spot: float) -> dict:
+    """Dealer gamma exposure — IV + OI se approximate (free feed me yahi possible hai).
+
+    Sign convention: call OI ko dealer-long gamma, put OI ko dealer-short gamma maana
+    gaya hai (standard retail-OI assumption). Positive total = gamma dabata hai
+    (market chhota range), negative = gamma badhata hai (bade moves).
+    """
+    rows = []
+    if spot <= 0 or not strikes:
+        return {"available": False, "reason": "Spot/strikes nahi mile.",
+                "rows": [], "total": 0.0, "regime": None, "flip": None}
+    days = _days_to_expiry(snapshot.get("expiry"))
+    years = max(days, 0.4) / 365.0
+    usable_iv = [row.get("call_iv") or 0 for row in snapshot["strikes"].values() if row.get("call_iv")]
+    usable_iv += [row.get("put_iv") or 0 for row in snapshot["strikes"].values() if row.get("put_iv")]
+    fallback_iv = sum(usable_iv) / len(usable_iv) if usable_iv else 0.0
+
+    for strike in strikes:
+        row = snapshot["strikes"].get(strike) or {}
+        call_iv = row.get("call_iv") or fallback_iv
+        put_iv = row.get("put_iv") or fallback_iv
+        call_gamma = _bs_gamma(spot, strike, call_iv, years)
+        put_gamma = _bs_gamma(spot, strike, put_iv, years)
+        call_oi = row.get("call_oi", 0.0)
+        put_oi = row.get("put_oi", 0.0)
+        scale = spot * spot * 0.01 / 1e7            # crore me
+        ce_gex = call_gamma * call_oi * scale
+        pe_gex = -put_gamma * put_oi * scale
+        rows.append({
+            "strike": int(strike),
+            "ce_gex": round(ce_gex, 2),
+            "pe_gex": round(pe_gex, 2),
+            "net_gex": round(ce_gex + pe_gex, 2),
+        })
+
+    total = sum(row["net_gex"] for row in rows)
+    flip = None
+    running = 0.0
+    for row in sorted(rows, key=lambda item: -item["strike"]):
+        previous = running
+        running += row["net_gex"]
+        if previous <= 0 < running:
+            flip = row["strike"]
+            break
+
+    if not any(row["ce_gex"] or row["pe_gex"] for row in rows):
+        return {"available": False,
+                "reason": "IV nahi mili, isliye gamma calculate nahi ho paya.",
+                "rows": [], "total": 0.0, "regime": None, "flip": None,
+                "days_to_expiry": round(days, 2)}
+
+    return {
+        "available": True,
+        "days_to_expiry": round(days, 2),
+        "total": total,
+        "total_cr": round(total, 2),
+        "regime": "LONG GAMMA" if total > 0 else "SHORT GAMMA",
+        "flip": flip,
+        "flip_distance": round(flip - spot, 1) if flip else None,
+        "rows": rows,
+        "note": "IV + OI se approximate gamma; dealer positioning ka asli data free feed me nahi.",
+    }
+
+
+def _reversal_levels(snapshot: dict, strikes: list[float], spot: float) -> dict:
+    """REVERSAL column: jis strike par writer dominance (call vs put OI) palat jaati hai."""
+    if not strikes:
+        return {"upper": None, "lower": None, "rows": {}}
+    heavy = {}
+    for strike in strikes:
+        row = snapshot["strikes"].get(strike) or {}
+        heavy[strike] = row.get("put_oi", 0.0) - row.get("call_oi", 0.0)  # + = PE heavy
+    above = [s for s in strikes if s >= spot]
+    below = [s for s in strikes if s <= spot]
+
+    upper = None
+    for strike in sorted(above):                    # spot ke upar PE-heavy = reversal
+        if heavy[strike] > 0:
+            upper = strike
+            break
+    lower = None
+    for strike in sorted(below, reverse=True):      # spot ke neeche CE-heavy = reversal
+        if heavy[strike] < 0:
+            lower = strike
+            break
+
+    rows = {}
+    for strike in strikes:
+        if strike >= spot:
+            level = upper
+        else:
+            level = lower
+        rows[int(strike)] = {
+            "rev_level": None if level is None else int(level),
+            "rev_points": None if level is None else round(level - spot, 1),
+        }
+    return {"upper": None if upper is None else int(upper),
+            "lower": None if lower is None else int(lower),
+            "rows": rows}
+
+
+def fresh_writing(call_chg: float, put_chg: float) -> str:
+    """Screenshot ka 'fresh writing' — OI badh raha hai (naya likha ja raha hai) ya ghat raha."""
+    if call_chg > 0 and put_chg > 0:
+        return "both building"
+    if call_chg < 0 and put_chg < 0:
+        return "unwind"
+    if call_chg > 0:
+        return "CE fresh writing"
+    if put_chg > 0:
+        return "PE fresh writing"
+    if call_chg < 0:
+        return "CE unwind"
+    if put_chg < 0:
+        return "PE unwind"
+    return "flat"
+
+
+def oi_pulse(index: str, bucket_minutes: int = 3, lookback: int = 2,
+             top: int = 5) -> dict:
+    """OI Pulse — pichhle kuch buckets me sabse bada OI build / unwind per strike."""
+    index = _validate_index(index)
+    lookback = max(1, int(lookback))
+    samples = _load_day(index, _now_ist().date())
+    if len(samples) < 2:
+        return {"available": False, "lookback": lookback,
+                "reason": "Is index ke 2 se kam samples hain — ya to sampler chalne do, "
+                          "ya Render par OI_TRACK_INDEXES me ye index add karo "
+                          "(default: NIFTY,BANKNIFTY).",
+                "call_builds": [], "put_builds": [], "unwinds": [], "verdict": None}
+
+    latest = _expand_sample(samples[-1])
+    span_minutes = lookback * max(1, int(bucket_minutes))
+    earlier = samples[0]
+    for candidate in reversed(samples[:-1]):
+        try:
+            stamp = datetime.fromisoformat(candidate["t"])
+        except (KeyError, ValueError):
+            continue
+        if (datetime.fromisoformat(latest["t"]) - stamp).total_seconds() >= span_minutes * 60:
+            earlier = candidate
+            break
+    base = _expand_sample(earlier)
+
+    rows = []
+    for strike, now_row in latest["strikes"].items():
+        before = base["strikes"].get(strike) or {}
+        call_delta = now_row["call_chg"] - before.get("call_chg", 0.0)
+        put_delta = now_row["put_chg"] - before.get("put_chg", 0.0)
+        if not call_delta and not put_delta:
+            continue
+        rows.append({
+            "strike": int(strike),
+            "call_delta": round(call_delta),
+            "put_delta": round(put_delta),
+            "call_oi": round(now_row["call_oi"]),
+            "put_oi": round(now_row["put_oi"]),
+        })
+
+    if not rows:
+        return {"available": False, "lookback": lookback,
+                "reason": "Is window me koi OI movement nahi mili.",
+                "call_builds": [], "put_builds": [], "unwinds": [], "verdict": None}
+
+    call_builds = sorted([r for r in rows if r["call_delta"] > 0],
+                         key=lambda r: -r["call_delta"])[:top]
+    put_builds = sorted([r for r in rows if r["put_delta"] > 0],
+                        key=lambda r: -r["put_delta"])[:top]
+    unwinds = sorted([r for r in rows if r["call_delta"] < 0 or r["put_delta"] < 0],
+                     key=lambda r: r["call_delta"] + r["put_delta"])[:top]
+
+    total_call = sum(r["call_delta"] for r in rows)
+    total_put = sum(r["put_delta"] for r in rows)
+    if total_put > total_call * 1.2:
+        verdict = "PE writers active (support build)"
+    elif total_call > total_put * 1.2:
+        verdict = "CE writers active (resistance build)"
+    else:
+        verdict = "Dono taraf barabar — mixed"
+
+    return {
+        "available": True,
+        "lookback": lookback,
+        "window_minutes": span_minutes,
+        "as_of": latest["t"],
+        "from": earlier["t"],
+        "spot": round(latest.get("spot") or 0, 2),
+        "call_builds": call_builds,
+        "put_builds": put_builds,
+        "unwinds": unwinds,
+        "total_call_delta": total_call,
+        "total_put_delta": total_put,
+        "verdict": verdict,
+    }
+
+
+def _straddle(snapshot: dict, spot: float) -> dict:
+    """Screenshot ka 'Straddle' tab: ATM CE + PE premium aur breakeven."""
+    strikes = sorted(snapshot["strikes"])
+    if not strikes or spot <= 0:
+        return {"available": False, "reason": "ATM strike nahi mila."}
+    atm = min(strikes, key=lambda value: abs(value - spot))
+    row = snapshot["strikes"].get(atm) or {}
+    call_ltp = row.get("call_ltp", 0.0)
+    put_ltp = row.get("put_ltp", 0.0)
+    premium = call_ltp + put_ltp
+    if premium <= 0:
+        return {"available": False, "reason": "LTP nahi mili (practice mode me LTP save nahi hota)."}
+    return {
+        "available": True,
+        "atm": int(atm),
+        "call_ltp": round(call_ltp, 2),
+        "put_ltp": round(put_ltp, 2),
+        "premium": round(premium, 2),
+        "upper_breakeven": round(atm + premium, 2),
+        "lower_breakeven": round(atm - premium, 2),
+        "pct_of_spot": round(100.0 * premium / spot, 2),
+    }
+
+
+def _gex_payload(gex: dict, spot: float, step: float, span: int = 10) -> dict:
+    """Payload me sirf spot ke aas-paas ke GEX rows bhejo (poora chain bhaari hota hai)."""
+    if not gex.get("rows"):
+        return gex
+    limit = max(step, 0.01) * span
+    trimmed = dict(gex)
+    trimmed["rows"] = [row for row in gex["rows"]
+                       if abs(row["strike"] - spot) <= limit]
+    return trimmed
 
 
 def _strike_bands(snapshot: dict, strikes: list[float], spot: float,
@@ -605,6 +983,9 @@ def _strike_ladder(snapshot: dict, strikes: list[float], spot: float,
     index = strikes.index(anchor)
     start = max(0, index - width)
     end = min(len(strikes), index + width + 1)
+    rev_rows = _reversal_levels(snapshot, strikes, spot)["rows"]
+    gex_rows = {row["strike"]: row["net_gex"] for row in
+                gex_profile(snapshot, strikes, spot).get("rows", [])}
     rows = []
     for strike in reversed(strikes[start:end]):
         row = snapshot["strikes"].get(strike) or {}
@@ -623,6 +1004,10 @@ def _strike_ladder(snapshot: dict, strikes: list[float], spot: float,
             "pcr": round(row.get("put_oi", 0) / row.get("call_oi", 1), 2)
                    if row.get("call_oi") else 0.0,
             "verdict": verdict(call_chg, put_chg)["side"],
+            "fresh": fresh_writing(call_chg, put_chg),
+            "rev_level": rev_rows.get(int(strike), {}).get("rev_level"),
+            "rev_points": rev_rows.get(int(strike), {}).get("rev_points"),
+            "net_gex": round(gex_rows.get(int(strike), 0.0)),
             "atm": strike == anchor,
         })
     return rows
@@ -727,6 +1112,22 @@ def _bias_hold(rows: list[dict], bucket_minutes: int) -> dict:
     held = ("%dh %02dm" % (minutes // 60, minutes % 60)) if minutes >= 60 else ("%dm" % minutes)
     return {"held_buckets": count, "held_for": held,
             "bias": "BULLISH" if latest > 0 else "BEARISH" if latest < 0 else "FLAT"}
+
+
+def _safe_breadth(index: str) -> dict:
+    """Breadth fail ho jaye to bhi baaki payload 500 na ho."""
+    try:
+        return market_breadth(index)
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": "Breadth feed error: %s" % str(exc)[:80]}
+
+
+def _safe_strip() -> list:
+    """INDICES strip fail ho to khaali list."""
+    try:
+        return index_strip()
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _session_info(now: datetime | None = None) -> dict:
@@ -983,6 +1384,10 @@ def structure(index: str, center: float | None = None, bucket_minutes: int = 3,
         start = max(0, strikes.index(window[0]) - (3 - len(window)))
         window = strikes[start:start + 3]
 
+    rev_meta = _reversal_levels(snapshot, strikes, spot)
+    rev_rows = rev_meta["rows"]
+    gex = gex_profile(snapshot, strikes, spot)
+    gex_rows = {row["strike"]: row["net_gex"] for row in gex.get("rows", [])}
     three_rows = []
     for strike in window:
         row = snapshot["strikes"][strike]
@@ -1000,6 +1405,10 @@ def structure(index: str, center: float | None = None, bucket_minutes: int = 3,
             "put_oi": round(row.get("put_oi", 0)),
             "pcr": round(row.get("put_oi", 0) / row.get("call_oi", 1), 2)
                    if row.get("call_oi") else 0.0,
+            "fresh": fresh_writing(row["call_chg"], row["put_chg"]),
+            "rev_level": rev_rows.get(int(strike), {}).get("rev_level"),
+            "rev_points": rev_rows.get(int(strike), {}).get("rev_points"),
+            "net_gex": round(gex_rows.get(int(strike), 0.0)),
         })
     totals = {
         "call_chg": sum(row["call_chg"] for row in three_rows),
@@ -1053,6 +1462,10 @@ def structure(index: str, center: float | None = None, bucket_minutes: int = 3,
         "bands": _strike_bands(snapshot, strikes, spot),
         "breadth": market_breadth(index),
         "index_strip": index_strip(),
+        "gex": _gex_payload(gex, spot, step),
+        "straddle": _straddle(snapshot, spot),
+        "reversal": {"upper": rev_meta["upper"], "lower": rev_meta["lower"]},
+        "oi_pulse": oi_pulse(index, bucket_minutes),
         "setup": {
             "headline": trade_plan["headline"],
             "passed": trade_plan["passed"],

@@ -31,6 +31,9 @@ level gate, retracement) wahan video 1 follow kiya gaya hai.
 | **Change in OI — intraday** | har bucket = ek over; Difference, **Change in difference**, **Runs (confirmation ke saath)**, Rev signal |
 | **Strike ladder** | Net OI chg, Net OI, Call/Put volume, Net OI chg bar heatmap, **IV / PCR columns**, verdict |
 | **Chart levels** | 100-interval + Gann levels, prev day high/low, gap in points |
+| **Gamma profile (GEX)** | Black-Scholes gamma × OI se total GEX, LONG/SHORT regime, **gamma flip level**, per-strike CE/PE/Net bar |
+| **OI Pulse** | pichhle 2 buckets ka sabse bada Call build / Put build / Unwind, per strike, verdict ke saath |
+| **Straddle** | ATM CE+PE premium, breakeven upar/neeche, % of spot |
 | **How to use** | accordion — 6-step flow, settings, do's/don'ts |
 
 ### Controls
@@ -108,6 +111,35 @@ chhat aage"* ya *"Market level ke beech me hai — beech me trade nahi"*.
 | `GET /oi/levels/NIFTY` | chart levels (100 + Gann) + spot — Pine indicator ke same formula |
 
 
+## 4a. GEX, REVERSAL, OI Pulse — kaise nikalte hain
+
+**Gamma (GEX)** — IV NSE/Upstox se aati hai, isliye gamma bhi calculate ho jata hai:
+
+```
+d1  = (ln(S/K) + 0.5·σ²·T) / (σ·√T)
+Γ   = φ(d1) / (S·σ·√T)              # φ = standard normal pdf
+CE GEX = Γ(CE) × CE OI × S² × 0.01 / 1e7   (crore me)
+PE GEX = −Γ(PE) × PE OI × S² × 0.01 / 1e7
+```
+- Total GEX > 0 → **LONG GAMMA** (dealers ka hedging move dabata hai, range chhoti)
+- Total GEX < 0 → **SHORT GAMMA** (hedging move badhati hai, bade dhamake)
+- **Flip level** = sabse upar se cumulative GEX jab negative se positive ho — us level ke
+  neeche/upar market ka behaviour badal jaata hai
+- IV na mile to panel saaf likhta hai "IV nahi mili, isliye gamma calculate nahi ho paya"
+
+**REVERSAL** — har strike par `put OI − call OI` dekhte hain. Spot ke **upar** pehli
+PE-heavy strike = upper reversal; spot ke **neeche** pehli CE-heavy strike = lower reversal.
+Wahan writer dominance palat jaati hai.
+
+**Fresh writing** — OI change ka sign:
+`CE+` = CE fresh writing · `PE+` = PE fresh writing · dono + = both building ·
+dono − = unwind. Ladder aur three-strike dono me tag dikhta hai.
+
+**OI Pulse** — sampler ke pichhle ~2 buckets (6 min) ka per-strike OI delta:
+top 5 Call builds, top 5 Put builds, top 5 unwinds + verdict (PE writers / CE writers / mixed).
+
+**Straddle** — ATM CE LTP + PE LTP = premium, breakeven = ATM ± premium, % of spot.
+
 ## 4b. Screenshot audit — jo dikha, jo bana, jo nahi ban sakta
 
 User ke screenshot (NIFTY — ITS 50 STOCKS AND ITS OPTION CHAIN + full OI table) ke har panel ka status:
@@ -124,20 +156,35 @@ User ke screenshot (NIFTY — ITS 50 STOCKS AND ITS OPTION CHAIN + full OI table
 | R1–R3 / S1–S3 strike bands | ✅ bana | R/S band chips |
 | Option-chain table ke IV columns | ✅ bana | ladder + three-strike me `call_iv` / `put_iv` |
 | SP & PCR column (per strike) | ✅ bana | ladder + three-strike me `pcr` |
-| Reversal (REV) column | ⚠️ partial | Verdict (Support/Resistance/Neutral) + Rev signal hai; exact "REVERSAL" level column nahi |
-| GEX / Flip / F-S / SFB fresh writing | ❌ nahi | Greeks + writer positioning ka data free feed me nahi aata |
+| Reversal (REV) column | ✅ bana | Ladder + three-strike me REV level (jahan writer dominance palatti hai) + key levels me REVERSAL band |
+| GEX / Flip / fresh writing | ✅ bana | GEX + gamma flip IV se calculate (BS gamma), "fresh writing" tag = OI build/unwind. F-S / SFB ke exact portal formulas proprietary hain |
 | Total CE/PE OI + total volume footer | ✅ bana | three-strike ka Total row |
 | Practice date/time (back-test) | ✅ bana | Practice date + time + Back to live |
-| Stocks / Straddle / OI Pulse / Dashboard tabs | ❌ nahi | Alag pages ka kaam hai — bolo to OI Pulse (5-min spike list) bana du |
-| SENSEX breadth | ❌ nahi | NSE ke 50-stock feed me SENSEX nahi hota; SENSEX par `available: false` + reason dikhta hai |
+| Stocks / Straddle / OI Pulse / Dashboard tabs | ✅ bana (cards ke roop me) | Stocks = 50-stock score grid, Straddle = spot card me, OI Pulse = apna card, Dashboard = poora tab hi dashboard hai. Alag-alag page nahi banaye — ek hi page par sab |
+| SENSEX breadth | ✅ bana | NSE par SENSEX ka stock feed nahi hota, isliye Yahoo (NSE prices) se 31 Sensex stocks ka breadth |
+
+### Recheck me mila bug + fix (breadth feed)
+
+- NSE ka `/api/equity-stockIndices` ab **404** deta hai (unhone hata diya) — pehle breadth
+  hamesha "feed nahi mili" dikhata.
+- Fix: NSE fail ho to **Yahoo spark** (`v8/finance/spark`, 20 symbols per call) se wahi
+  stocks ka % change. Live test: **NIFTY 48/50 stocks**, **SENSEX 30/31**, cold call ~3 s,
+  uske baad cache se 3 ms.
+- Ek baar NSE fail hua to process ke baaki time seedha Yahoo — warna har call 5 s waste.
+- `breadth.source` batata hai data kahan se aaya; `breadth.note` panel ke footer me dikhta hai.
 
 ### Naye payload keys (image round me jude)
 
 ```
 bands          { resistance:[{label,strike,oi}...], support:[...], ceiling_points, floor_points, note }
-breadth        { available, index, total, rising, falling, flat, bullish_pct, verdict, band, stocks[], as_of, source }
+breadth        { available, index, total, rising, falling, flat, bullish_pct, verdict, band,
+                 stocks[], as_of, source, note, debug }
 index_strip    [ {name, last, change, percent} ]
 market_structure { bias, held_buckets, held_for }   # "held for 36m"
+gex            { available, total_cr, regime, flip, flip_distance, days_to_expiry, rows[{strike,ce_gex,pe_gex,net_gex}] }
+reversal       { upper, lower }                     # REVERSAL band
+oi_pulse       { available, verdict, window_minutes, call_builds[], put_builds[], unwinds[], total_call_delta, total_put_delta }
+straddle       { available, atm, premium, upper_breakeven, lower_breakeven, pct_of_spot }
 ladder[].call_iv / put_iv / pcr
 three_strike.rows[].call_iv / put_iv / pcr
 ```
@@ -147,7 +194,7 @@ three_strike.rows[].call_iv / put_iv / pcr
 | Key | Default | Kaam |
 | --- | --- | --- |
 | `OI_SAMPLE_SECONDS` | `60` | sampler interval (60s se 1/2/3/5/10 min sab bucket ban jaate hain) |
-| `OI_TRACK_INDEXES` | `NIFTY` | jaise `NIFTY,BANKNIFTY` |
+| `OI_TRACK_INDEXES` | `NIFTY,BANKNIFTY` | jin indices ka sampler chalega — inhi ka OI Pulse + backtest milega; jaise `NIFTY,BANKNIFTY,FINNIFTY,SENSEX` (har index = 1 extra fetch/min) |
 | `OI_HISTORY_DAYS` | `15` | history retention (jsonl) |
 | `OI_HISTORY_DIR` | `data/oi_history` | history path |
 | `OI_SAMPLER` | `1` | `0` = sampler band |
@@ -210,7 +257,7 @@ python backtest_oi.py --source history --days 30         # jo OI khud record hua
 ```
 
 Results aur tuning suggestions: **`BACKTEST_REPORT.md`**.
-Short version: engine sahi chal raha hai (46 tests + backtest pass), par price-only rules
+Short version: engine sahi chal raha hai (42 unit tests is module ke + backtest pass), par price-only rules
 negative hain — isliye real OI history ke bina profitability claim nahi ki ja sakti.
 
 ## 9. Limits (honest)
@@ -219,6 +266,13 @@ negative hain — isliye real OI history ke bina profitability claim nahi ki ja 
   hota hai (proxy). Chart par 1-min candle TradingView se dekho; rule same hai.
 - **Practice mode**: video wala July-se-aaj data paid vendor ka hai. Yahan sampler aaj se
   record karta hai (`data/oi_history/`), Render free plan par sleep/redeploy se reset.
-- **NIFTY-50 stock breadth panel** (29/50 rising, score breakdown, heatmap) abhi nahi hai —
-  50 stocks ka data chahiye.
+- **NIFTY-50 stock breadth** NSE se aata hai; NSE ka endpoint down ho to Yahoo fallback
+  (NSE prices). Feed dono fail ho to panel "feed nahi mili" + reason dikhata hai — jhooth nahi bolta.
+- **GEX approximate hai** — real dealer positioning (jo portal dikhata hai) paid data hai.
+  Yahan IV + retail OI se standard dealer assumption (call OI = long gamma, put OI = short)
+  par gamma nikalta hai. Level aur regime useful hain, par ise gospel na maano.
+- **F-S / SFB** ke exact portal formulas proprietary hain; hum "fresh writing" (CE/PE build,
+  unwind) dikhate hain jo wahi cheez hai — naam alag.
+- **OI Pulse** ko sampler ke chahiye kam se kam 2 buckets; naya deploy karte hi 6 min tak
+  "samples kam hain" likha aayega, phir apne aap bhar jayega.
 - Gann ka exact paid formula private hai — standard Square-of-9, `gannStep` se tunable.

@@ -383,6 +383,58 @@
     .oi-score-cell.down { background: rgba(231, 76, 60, 0.18); color: var(--oi-neg); }
     .oi-score-cell.flat { color: var(--oi-muted); }
 
+    .oi-pulse-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 10px;
+    }
+
+    .oi-pulse-col h4 {
+        margin: 0 0 4px;
+        font-size: 0.78rem;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--oi-muted);
+    }
+
+    .oi-mini {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.76rem;
+    }
+
+    .oi-mini td { padding: 2px 4px; border-bottom: 1px solid var(--oi-line); }
+    .oi-mini td:last-child { text-align: right; }
+
+    .oi-gex-bar {
+        height: 8px;
+        border-radius: 3px;
+        background: var(--oi-line);
+        position: relative;
+        min-width: 60px;
+    }
+
+    .oi-gex-bar span {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        border-radius: 3px;
+    }
+
+    .oi-tag {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    .oi-tag.ce { background: rgba(231, 76, 60, 0.18); color: var(--oi-res); }
+    .oi-tag.pe { background: rgba(46, 204, 113, 0.18); color: var(--oi-sup); }
+    .oi-tag.mix { background: rgba(245, 166, 35, 0.18); color: var(--oi-amber); }
+    .oi-tag.dim { background: var(--oi-line); color: var(--oi-muted); }
+
     /* heatmap */
     table.oi-heat td.bar { width: 46%; padding: 0; }
     .oi-heat-bar { height: 14px; border-radius: 2px; opacity: 0.85; }
@@ -523,6 +575,7 @@
             <div class="oi-spot" id="oi-spot">—</div>
             <div class="oi-sub" id="oi-spot-sub"></div>
             <div class="oi-kv" id="oi-spot-kv" style="margin-top:8px;"></div>
+            <div class="oi-note" id="oi-straddle"></div>
         </div>
 
         <div class="oi-card">
@@ -590,6 +643,8 @@
                         <th class="put">Put OI chg</th>
                         <th class="put">Put IV</th>
                         <th>PCR</th>
+                        <th>REV</th>
+                        <th>Fresh</th>
                         <th>Difference</th>
                         <th>Verdict</th>
                     </tr>
@@ -621,6 +676,29 @@
         </div>
     </div>
 
+    <div class="oi-card" style="margin-bottom:12px;">
+        <h3>OI Pulse — pichhle buckets ki tezi</h3>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div id="oi-pulse-verdict" class="oi-badge oi-neutral">—</div>
+            <div id="oi-pulse-window" class="oi-sub" style="margin:0;"></div>
+        </div>
+        <div class="oi-pulse-grid" style="margin-top:10px;">
+            <div class="oi-pulse-col">
+                <h4 class="oi-neg">Call OI build (resistance)</h4>
+                <table class="oi-mini"><tbody id="oi-pulse-call"></tbody></table>
+            </div>
+            <div class="oi-pulse-col">
+                <h4 class="oi-pos">Put OI build (support)</h4>
+                <table class="oi-mini"><tbody id="oi-pulse-put"></tbody></table>
+            </div>
+            <div class="oi-pulse-col">
+                <h4>Unwind / exit</h4>
+                <table class="oi-mini"><tbody id="oi-pulse-unwind"></tbody></table>
+            </div>
+        </div>
+        <div class="oi-note" id="oi-pulse-note"></div>
+    </div>
+
     <div class="oi-grid">
         <div class="oi-card">
             <h3>Strike ladder</h3>
@@ -637,12 +715,39 @@
                             <th>Net OI</th>
                             <th class="call">Call vol</th>
                             <th class="put">Put vol</th>
+                            <th>REV</th>
+                            <th>GEX</th>
+                            <th>Fresh</th>
                             <th>Verdict</th>
                         </tr>
                     </thead>
                     <tbody></tbody>
                 </table>
             </div>
+        </div>
+
+        <div class="oi-card">
+            <h3>Gamma profile (GEX — IV + OI se)</h3>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div id="oi-gex-regime" class="oi-badge oi-neutral">—</div>
+                <div id="oi-gex-total" class="oi-sub" style="margin:0;"></div>
+            </div>
+            <div class="oi-kv" id="oi-gex-kv" style="margin-top:6px;"></div>
+            <div class="oi-wrap" style="margin-top:8px; max-height:220px; overflow:auto;">
+                <table class="oi-table" id="oi-gex">
+                    <thead>
+                        <tr>
+                            <th>Strike</th>
+                            <th class="call">CE GEX</th>
+                            <th class="put">PE GEX</th>
+                            <th>Net</th>
+                            <th style="width:90px;">Bar</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+            <div class="oi-note" id="oi-gex-note"></div>
         </div>
 
         <div class="oi-card">
@@ -821,6 +926,17 @@
                 ["Support 2", fmt(levels.support_2)],
                 ["Major support (farsh)", fmt(levels.major_support)]
             ];
+            var straddle = payload.straddle || {};
+            var straddleBox = document.getElementById("oi-straddle");
+            if (straddle.available) {
+                straddleBox.innerHTML = "Straddle " + fmt(straddle.atm) + ": <b>" +
+                    straddle.premium + "</b> pts (" + straddle.pct_of_spot + "% of spot) · " +
+                    "breakeven " + fmt(straddle.lower_breakeven) + " / " +
+                    fmt(straddle.upper_breakeven);
+            } else {
+                straddleBox.textContent = straddle.reason || "";
+            }
+
             document.getElementById("oi-keylevels").innerHTML = rows.map(function (row) {
                 var highlight = row[0] === "Spot" ? ' style="color:#f5a623;"' : "";
                 return '<span style="color:var(--oi-muted);">' + row[0] + "</span><span" + highlight +
@@ -828,10 +944,19 @@
             }).join("");
 
             var bands = payload.bands || {};
+            var reversal = payload.reversal || {};
             document.getElementById("oi-ceiling-floor").innerHTML =
                 (bands.note || "") + " · " +
                 '<span class="oi-neg">chhat (call writer)</span> / ' +
-                '<span class="oi-pos">farsh (put writer)</span>';
+                '<span class="oi-pos">farsh (put writer)</span>' +
+                (reversal.upper || reversal.lower
+                    ? '<br>REVERSAL band: ' +
+                      (reversal.upper ? '<span class="oi-neg">upar ' +
+                          fmt(reversal.upper) + "</span>" : "") +
+                      (reversal.lower ? ' · <span class="oi-pos">neeche ' +
+                          fmt(reversal.lower) + "</span>" : "") +
+                      " (yahan writer dominance palat jaati hai)"
+                    : "");
         }
 
         function renderBreadth(payload) {
@@ -887,7 +1012,8 @@
                 held.textContent = "";
             }
             note.textContent = breadth.index + " stocks, ±" + breadth.band +
-                "% flat band · as of " + (breadth.as_of || "") + " · " + breadth.source;
+                "% flat band · as of " + (breadth.as_of || "") + " · " + breadth.source +
+                (breadth.note ? " · " + breadth.note : "");
         }
 
         function renderBands(payload) {
@@ -987,13 +1113,16 @@
                     '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
                     '<td class="put">' + (row.put_iv ? row.put_iv.toFixed(1) : "—") + "</td>" +
                     "<td>" + row.pcr + "</td>" +
+                    "<td>" + (row.rev_level ? fmt(row.rev_level) : "—") + "</td>" +
+                    "<td>" + freshTag(row.fresh) + "</td>" +
                     '<td class="' + heatClass(row.delta) + '">' + signedMoney(row.delta) + "</td>" +
                     "<td>" + badge(row.side, row.verdict) + "</td></tr>";
             });
             var totals = payload.three_strike.totals;
             rows.push('<tr class="oi-total"><td class="call">—</td><td class="call">' +
                 signedMoney(totals.call_chg) + '</td><td>Total</td><td class="put">' +
-                signedMoney(totals.put_chg) + '</td><td class="put">—</td><td>—</td><td>' +
+                signedMoney(totals.put_chg) + '</td><td class="put">—</td><td>—</td><td>—</td>' +
+                '<td>—</td><td>' +
                 signedMoney(totals.delta) + "</td><td>" +
                 badge(totals.verdict_side, totals.delta > 0 ? "Farsh aage" : "Chhat aage") +
                 "</td></tr>");
@@ -1048,6 +1177,119 @@
             }).join("");
         }
 
+        function gexValue(crore) {
+            if (crore === null || crore === undefined) { return "—"; }
+            var value = Number(crore) || 0;
+            return (value > 0 ? "+" : "") + value.toFixed(1) + " Cr";
+        }
+
+        function freshTag(label) {
+            if (!label || label === "flat") { return '<span class="oi-tag dim">—</span>'; }
+            var cls = label.indexOf("CE") === 0 ? "ce" : label.indexOf("PE") === 0 ? "pe" : "mix";
+            return '<span class="oi-tag ' + cls + '">' + label + "</span>";
+        }
+
+        function renderGex(payload) {
+            var gex = payload.gex || {};
+            var regime = document.getElementById("oi-gex-regime");
+            var kv = document.getElementById("oi-gex-kv");
+            var body = document.querySelector("#oi-gex tbody");
+            var note = document.getElementById("oi-gex-note");
+
+            if (!gex.available) {
+                regime.textContent = "GEX nahi";
+                regime.className = "oi-badge oi-neutral";
+                document.getElementById("oi-gex-total").textContent = "";
+                kv.innerHTML = "";
+                body.innerHTML = "";
+                note.textContent = gex.reason || "Gamma ke liye IV nahi mili.";
+                return;
+            }
+
+            regime.textContent = gex.regime;
+            regime.className = "oi-badge " + (gex.regime === "LONG GAMMA" ? "oi-support" : "oi-resistance");
+            document.getElementById("oi-gex-total").textContent =
+                "Total " + (gex.total_cr >= 0 ? "+" : "") + gex.total_cr + " Cr · " +
+                gex.days_to_expiry + " din expiry";
+
+            kv.innerHTML = [
+                ["Gamma flip", gex.flip ? fmt(gex.flip) : "—"],
+                ["Flip se doori", gex.flip_distance === null || gex.flip_distance === undefined ?
+                    "—" : (gex.flip_distance > 0 ? "+" : "") + gex.flip_distance + " pts"],
+                ["Total GEX", (gex.total_cr >= 0 ? "+" : "") + gex.total_cr + " Cr"],
+                ["Expiry tak din", gex.days_to_expiry + " din"]
+            ].map(function (row) {
+                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
+            }).join("");
+
+            var maxAbs = Math.max.apply(null, gex.rows.map(function (row) {
+                return Math.abs(row.net_gex);
+            }).concat([1]));
+            body.innerHTML = gex.rows.slice().sort(function (a, b) {
+                return b.strike - a.strike;
+            }).map(function (row) {
+                var width = Math.max(2, Math.round(100 * Math.abs(row.net_gex) / maxAbs));
+                var bar = row.net_gex >= 0
+                    ? '<span style="left:50%; width:' + (width / 2) + '%; background:var(--oi-pos);"></span>'
+                    : '<span style="right:50%; width:' + (width / 2) + '%; background:var(--oi-neg);"></span>';
+                return "<tr class='" + (row.strike === payload.atm ? "oi-atm" : "") + "'><td>" +
+                    fmt(row.strike) + '</td><td class="call">' + gexValue(row.ce_gex) +
+                    '</td><td class="put">' + gexValue(row.pe_gex) + "</td><td>" +
+                    gexValue(row.net_gex) + '</td><td><div class="oi-gex-bar">' + bar +
+                    "</div></td></tr>";
+            }).join("");
+
+            note.textContent = gex.note || "";
+        }
+
+        function renderPulse(payload) {
+            var pulse = payload.oi_pulse || {};
+            var verdict = document.getElementById("oi-pulse-verdict");
+            var window_ = document.getElementById("oi-pulse-window");
+            var note = document.getElementById("oi-pulse-note");
+            var callBody = document.getElementById("oi-pulse-call");
+            var putBody = document.getElementById("oi-pulse-put");
+            var unwindBody = document.getElementById("oi-pulse-unwind");
+
+            if (!pulse.available) {
+                verdict.textContent = "Pulse nahi";
+                verdict.className = "oi-badge oi-neutral";
+                window_.textContent = "";
+                callBody.innerHTML = putBody.innerHTML = unwindBody.innerHTML = "";
+                note.textContent = pulse.reason || "Sampler ke 2+ samples chahiye.";
+                return;
+            }
+
+            verdict.textContent = pulse.verdict;
+            verdict.className = "oi-badge " + (pulse.verdict.indexOf("PE") === 0 ? "oi-support" :
+                pulse.verdict.indexOf("CE") === 0 ? "oi-resistance" : "oi-neutral");
+            window_.textContent = "last " + pulse.window_minutes + " min · spot " +
+                fmt(pulse.spot);
+
+            function fill(body, rows, key) {
+                if (!rows.length) {
+                    body.innerHTML = '<tr><td colspan="3" style="color:var(--oi-muted);">' +
+                        "koi movement nahi</td></tr>";
+                    return;
+                }
+                body.innerHTML = rows.map(function (row) {
+                    var value = key === "call" ? row.call_delta :
+                        key === "put" ? row.put_delta : row.call_delta + row.put_delta;
+                    var oi = key === "put" ? row.put_oi : row.call_oi;
+                    return "<tr><td>" + fmt(row.strike) + '</td><td class="' +
+                        (value >= 0 ? "oi-pos" : "oi-neg") + '">' + signedMoney(value) +
+                        "</td><td>" + money(oi) + "</td></tr>";
+                }).join("");
+            }
+
+            fill(callBody, pulse.call_builds || [], "call");
+            fill(putBody, pulse.put_builds || [], "put");
+            fill(unwindBody, pulse.unwinds || [], "both");
+            note.textContent = "Total CE delta " + signedMoney(pulse.total_call_delta) +
+                " · PE delta " + signedMoney(pulse.total_put_delta) + " · " +
+                (pulse.from || "") + " → " + (pulse.as_of || "");
+        }
+
         function renderLadder(payload) {
             var body = document.querySelector("#oi-ladder tbody");
             body.innerHTML = payload.ladder.map(function (row) {
@@ -1060,6 +1302,10 @@
                     "<td>" + signedMoney(row.net_oi) + "</td>" +
                     '<td class="call">' + money(row.call_vol) + "</td>" +
                     '<td class="put">' + money(row.put_vol) + "</td>" +
+                    "<td>" + (row.rev_level ? fmt(row.rev_level) : "—") + "</td>" +
+                    '<td class="' + (row.net_gex >= 0 ? "oi-pos" : "oi-neg") + '">' +
+                    gexValue(row.net_gex) + "</td>" +
+                    "<td>" + freshTag(row.fresh) + "</td>" +
                     "<td>" + (row.verdict === "support" ? '<span class="oi-pos">Support</span>' :
                         row.verdict === "resistance" ? '<span class="oi-neg">Resistance</span>' :
                         '<span style="color:var(--oi-muted);">Neutral</span>') + "</td></tr>";
@@ -1121,6 +1367,8 @@
             renderHeatmap(payload);
             renderSetup(payload);
             renderBands(payload);
+            renderGex(payload);
+            renderPulse(payload);
             renderThreeStrike(payload);
             renderIntraday(payload);
             renderLadder(payload);

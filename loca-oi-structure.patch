@@ -140,10 +140,10 @@ index 0000000..33dfea1
 +  Aage: sampler roz chalao (ya paid OI history lo), phir `--source history` se sach pata chalega.
 diff --git a/OI_STRUCTURE_GUIDE.md b/OI_STRUCTURE_GUIDE.md
 new file mode 100644
-index 0000000..a31f744
+index 0000000..9c610bb
 --- /dev/null
 +++ b/OI_STRUCTURE_GUIDE.md
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,278 @@
 +# OI Structure tab + RSLEVEL Gann Levels indicator
 +
 +Do videos ke rules code me utar diye hain:
@@ -177,6 +177,9 @@ index 0000000..a31f744
 +| **Change in OI — intraday** | har bucket = ek over; Difference, **Change in difference**, **Runs (confirmation ke saath)**, Rev signal |
 +| **Strike ladder** | Net OI chg, Net OI, Call/Put volume, Net OI chg bar heatmap, **IV / PCR columns**, verdict |
 +| **Chart levels** | 100-interval + Gann levels, prev day high/low, gap in points |
++| **Gamma profile (GEX)** | Black-Scholes gamma × OI se total GEX, LONG/SHORT regime, **gamma flip level**, per-strike CE/PE/Net bar |
++| **OI Pulse** | pichhle 2 buckets ka sabse bada Call build / Put build / Unwind, per strike, verdict ke saath |
++| **Straddle** | ATM CE+PE premium, breakeven upar/neeche, % of spot |
 +| **How to use** | accordion — 6-step flow, settings, do's/don'ts |
 +
 +### Controls
@@ -254,6 +257,35 @@ index 0000000..a31f744
 +| `GET /oi/levels/NIFTY` | chart levels (100 + Gann) + spot — Pine indicator ke same formula |
 +
 +
++## 4a. GEX, REVERSAL, OI Pulse — kaise nikalte hain
++
++**Gamma (GEX)** — IV NSE/Upstox se aati hai, isliye gamma bhi calculate ho jata hai:
++
++```
++d1  = (ln(S/K) + 0.5·σ²·T) / (σ·√T)
++Γ   = φ(d1) / (S·σ·√T)              # φ = standard normal pdf
++CE GEX = Γ(CE) × CE OI × S² × 0.01 / 1e7   (crore me)
++PE GEX = −Γ(PE) × PE OI × S² × 0.01 / 1e7
++```
++- Total GEX > 0 → **LONG GAMMA** (dealers ka hedging move dabata hai, range chhoti)
++- Total GEX < 0 → **SHORT GAMMA** (hedging move badhati hai, bade dhamake)
++- **Flip level** = sabse upar se cumulative GEX jab negative se positive ho — us level ke
++  neeche/upar market ka behaviour badal jaata hai
++- IV na mile to panel saaf likhta hai "IV nahi mili, isliye gamma calculate nahi ho paya"
++
++**REVERSAL** — har strike par `put OI − call OI` dekhte hain. Spot ke **upar** pehli
++PE-heavy strike = upper reversal; spot ke **neeche** pehli CE-heavy strike = lower reversal.
++Wahan writer dominance palat jaati hai.
++
++**Fresh writing** — OI change ka sign:
++`CE+` = CE fresh writing · `PE+` = PE fresh writing · dono + = both building ·
++dono − = unwind. Ladder aur three-strike dono me tag dikhta hai.
++
++**OI Pulse** — sampler ke pichhle ~2 buckets (6 min) ka per-strike OI delta:
++top 5 Call builds, top 5 Put builds, top 5 unwinds + verdict (PE writers / CE writers / mixed).
++
++**Straddle** — ATM CE LTP + PE LTP = premium, breakeven = ATM ± premium, % of spot.
++
 +## 4b. Screenshot audit — jo dikha, jo bana, jo nahi ban sakta
 +
 +User ke screenshot (NIFTY — ITS 50 STOCKS AND ITS OPTION CHAIN + full OI table) ke har panel ka status:
@@ -270,20 +302,35 @@ index 0000000..a31f744
 +| R1–R3 / S1–S3 strike bands | ✅ bana | R/S band chips |
 +| Option-chain table ke IV columns | ✅ bana | ladder + three-strike me `call_iv` / `put_iv` |
 +| SP & PCR column (per strike) | ✅ bana | ladder + three-strike me `pcr` |
-+| Reversal (REV) column | ⚠️ partial | Verdict (Support/Resistance/Neutral) + Rev signal hai; exact "REVERSAL" level column nahi |
-+| GEX / Flip / F-S / SFB fresh writing | ❌ nahi | Greeks + writer positioning ka data free feed me nahi aata |
++| Reversal (REV) column | ✅ bana | Ladder + three-strike me REV level (jahan writer dominance palatti hai) + key levels me REVERSAL band |
++| GEX / Flip / fresh writing | ✅ bana | GEX + gamma flip IV se calculate (BS gamma), "fresh writing" tag = OI build/unwind. F-S / SFB ke exact portal formulas proprietary hain |
 +| Total CE/PE OI + total volume footer | ✅ bana | three-strike ka Total row |
 +| Practice date/time (back-test) | ✅ bana | Practice date + time + Back to live |
-+| Stocks / Straddle / OI Pulse / Dashboard tabs | ❌ nahi | Alag pages ka kaam hai — bolo to OI Pulse (5-min spike list) bana du |
-+| SENSEX breadth | ❌ nahi | NSE ke 50-stock feed me SENSEX nahi hota; SENSEX par `available: false` + reason dikhta hai |
++| Stocks / Straddle / OI Pulse / Dashboard tabs | ✅ bana (cards ke roop me) | Stocks = 50-stock score grid, Straddle = spot card me, OI Pulse = apna card, Dashboard = poora tab hi dashboard hai. Alag-alag page nahi banaye — ek hi page par sab |
++| SENSEX breadth | ✅ bana | NSE par SENSEX ka stock feed nahi hota, isliye Yahoo (NSE prices) se 31 Sensex stocks ka breadth |
++
++### Recheck me mila bug + fix (breadth feed)
++
++- NSE ka `/api/equity-stockIndices` ab **404** deta hai (unhone hata diya) — pehle breadth
++  hamesha "feed nahi mili" dikhata.
++- Fix: NSE fail ho to **Yahoo spark** (`v8/finance/spark`, 20 symbols per call) se wahi
++  stocks ka % change. Live test: **NIFTY 48/50 stocks**, **SENSEX 30/31**, cold call ~3 s,
++  uske baad cache se 3 ms.
++- Ek baar NSE fail hua to process ke baaki time seedha Yahoo — warna har call 5 s waste.
++- `breadth.source` batata hai data kahan se aaya; `breadth.note` panel ke footer me dikhta hai.
 +
 +### Naye payload keys (image round me jude)
 +
 +```
 +bands          { resistance:[{label,strike,oi}...], support:[...], ceiling_points, floor_points, note }
-+breadth        { available, index, total, rising, falling, flat, bullish_pct, verdict, band, stocks[], as_of, source }
++breadth        { available, index, total, rising, falling, flat, bullish_pct, verdict, band,
++                 stocks[], as_of, source, note, debug }
 +index_strip    [ {name, last, change, percent} ]
 +market_structure { bias, held_buckets, held_for }   # "held for 36m"
++gex            { available, total_cr, regime, flip, flip_distance, days_to_expiry, rows[{strike,ce_gex,pe_gex,net_gex}] }
++reversal       { upper, lower }                     # REVERSAL band
++oi_pulse       { available, verdict, window_minutes, call_builds[], put_builds[], unwinds[], total_call_delta, total_put_delta }
++straddle       { available, atm, premium, upper_breakeven, lower_breakeven, pct_of_spot }
 +ladder[].call_iv / put_iv / pcr
 +three_strike.rows[].call_iv / put_iv / pcr
 +```
@@ -293,7 +340,7 @@ index 0000000..a31f744
 +| Key | Default | Kaam |
 +| --- | --- | --- |
 +| `OI_SAMPLE_SECONDS` | `60` | sampler interval (60s se 1/2/3/5/10 min sab bucket ban jaate hain) |
-+| `OI_TRACK_INDEXES` | `NIFTY` | jaise `NIFTY,BANKNIFTY` |
++| `OI_TRACK_INDEXES` | `NIFTY,BANKNIFTY` | jin indices ka sampler chalega — inhi ka OI Pulse + backtest milega; jaise `NIFTY,BANKNIFTY,FINNIFTY,SENSEX` (har index = 1 extra fetch/min) |
 +| `OI_HISTORY_DAYS` | `15` | history retention (jsonl) |
 +| `OI_HISTORY_DIR` | `data/oi_history` | history path |
 +| `OI_SAMPLER` | `1` | `0` = sampler band |
@@ -356,7 +403,7 @@ index 0000000..a31f744
 +```
 +
 +Results aur tuning suggestions: **`BACKTEST_REPORT.md`**.
-+Short version: engine sahi chal raha hai (46 tests + backtest pass), par price-only rules
++Short version: engine sahi chal raha hai (42 unit tests is module ke + backtest pass), par price-only rules
 +negative hain — isliye real OI history ke bina profitability claim nahi ki ja sakti.
 +
 +## 9. Limits (honest)
@@ -365,8 +412,15 @@ index 0000000..a31f744
 +  hota hai (proxy). Chart par 1-min candle TradingView se dekho; rule same hai.
 +- **Practice mode**: video wala July-se-aaj data paid vendor ka hai. Yahan sampler aaj se
 +  record karta hai (`data/oi_history/`), Render free plan par sleep/redeploy se reset.
-+- **NIFTY-50 stock breadth panel** (29/50 rising, score breakdown, heatmap) abhi nahi hai —
-+  50 stocks ka data chahiye.
++- **NIFTY-50 stock breadth** NSE se aata hai; NSE ka endpoint down ho to Yahoo fallback
++  (NSE prices). Feed dono fail ho to panel "feed nahi mili" + reason dikhata hai — jhooth nahi bolta.
++- **GEX approximate hai** — real dealer positioning (jo portal dikhata hai) paid data hai.
++  Yahan IV + retail OI se standard dealer assumption (call OI = long gamma, put OI = short)
++  par gamma nikalta hai. Level aur regime useful hain, par ise gospel na maano.
++- **F-S / SFB** ke exact portal formulas proprietary hain; hum "fresh writing" (CE/PE build,
++  unwind) dikhate hain jo wahi cheez hai — naam alag.
++- **OI Pulse** ko sampler ke chahiye kam se kam 2 buckets; naya deploy karte hi 6 min tak
++  "samples kam hain" likha aayega, phir apne aap bhar jayega.
 +- Gann ka exact paid formula private hai — standard Square-of-9, `gannStep` se tunable.
 diff --git a/README.md b/README.md
 index a5ddcf5..9ef3c35 100644
@@ -1305,10 +1359,10 @@ index d4ae8f4..cdb7f98 100644
    host = os.environ.get('LOCA_HOST', '0.0.0.0')
 diff --git a/oi_panel.html b/oi_panel.html
 new file mode 100644
-index 0000000..cdf7ae0
+index 0000000..12decb3
 --- /dev/null
 +++ b/oi_panel.html
-@@ -0,0 +1,1283 @@
+@@ -0,0 +1,1531 @@
 +{# OI Structure tab — screenshots (IndexOI + video 1/2) ke saare panels:
 +   INDICES strip, PCR/Support/Resistance, R1-R3 & S1-S3 bands, spot card,
 +   market structure (breadth + donut + score breakdown), key levels + ceiling/floor,
@@ -1694,6 +1748,58 @@ index 0000000..cdf7ae0
 +    .oi-score-cell.down { background: rgba(231, 76, 60, 0.18); color: var(--oi-neg); }
 +    .oi-score-cell.flat { color: var(--oi-muted); }
 +
++    .oi-pulse-grid {
++        display: grid;
++        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
++        gap: 10px;
++    }
++
++    .oi-pulse-col h4 {
++        margin: 0 0 4px;
++        font-size: 0.78rem;
++        letter-spacing: 0.04em;
++        text-transform: uppercase;
++        color: var(--oi-muted);
++    }
++
++    .oi-mini {
++        width: 100%;
++        border-collapse: collapse;
++        font-size: 0.76rem;
++    }
++
++    .oi-mini td { padding: 2px 4px; border-bottom: 1px solid var(--oi-line); }
++    .oi-mini td:last-child { text-align: right; }
++
++    .oi-gex-bar {
++        height: 8px;
++        border-radius: 3px;
++        background: var(--oi-line);
++        position: relative;
++        min-width: 60px;
++    }
++
++    .oi-gex-bar span {
++        position: absolute;
++        top: 0;
++        bottom: 0;
++        border-radius: 3px;
++    }
++
++    .oi-tag {
++        display: inline-block;
++        padding: 1px 6px;
++        border-radius: 999px;
++        font-size: 0.68rem;
++        font-weight: 700;
++        white-space: nowrap;
++    }
++
++    .oi-tag.ce { background: rgba(231, 76, 60, 0.18); color: var(--oi-res); }
++    .oi-tag.pe { background: rgba(46, 204, 113, 0.18); color: var(--oi-sup); }
++    .oi-tag.mix { background: rgba(245, 166, 35, 0.18); color: var(--oi-amber); }
++    .oi-tag.dim { background: var(--oi-line); color: var(--oi-muted); }
++
 +    /* heatmap */
 +    table.oi-heat td.bar { width: 46%; padding: 0; }
 +    .oi-heat-bar { height: 14px; border-radius: 2px; opacity: 0.85; }
@@ -1834,6 +1940,7 @@ index 0000000..cdf7ae0
 +            <div class="oi-spot" id="oi-spot">—</div>
 +            <div class="oi-sub" id="oi-spot-sub"></div>
 +            <div class="oi-kv" id="oi-spot-kv" style="margin-top:8px;"></div>
++            <div class="oi-note" id="oi-straddle"></div>
 +        </div>
 +
 +        <div class="oi-card">
@@ -1901,6 +2008,8 @@ index 0000000..cdf7ae0
 +                        <th class="put">Put OI chg</th>
 +                        <th class="put">Put IV</th>
 +                        <th>PCR</th>
++                        <th>REV</th>
++                        <th>Fresh</th>
 +                        <th>Difference</th>
 +                        <th>Verdict</th>
 +                    </tr>
@@ -1932,6 +2041,29 @@ index 0000000..cdf7ae0
 +        </div>
 +    </div>
 +
++    <div class="oi-card" style="margin-bottom:12px;">
++        <h3>OI Pulse — pichhle buckets ki tezi</h3>
++        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
++            <div id="oi-pulse-verdict" class="oi-badge oi-neutral">—</div>
++            <div id="oi-pulse-window" class="oi-sub" style="margin:0;"></div>
++        </div>
++        <div class="oi-pulse-grid" style="margin-top:10px;">
++            <div class="oi-pulse-col">
++                <h4 class="oi-neg">Call OI build (resistance)</h4>
++                <table class="oi-mini"><tbody id="oi-pulse-call"></tbody></table>
++            </div>
++            <div class="oi-pulse-col">
++                <h4 class="oi-pos">Put OI build (support)</h4>
++                <table class="oi-mini"><tbody id="oi-pulse-put"></tbody></table>
++            </div>
++            <div class="oi-pulse-col">
++                <h4>Unwind / exit</h4>
++                <table class="oi-mini"><tbody id="oi-pulse-unwind"></tbody></table>
++            </div>
++        </div>
++        <div class="oi-note" id="oi-pulse-note"></div>
++    </div>
++
 +    <div class="oi-grid">
 +        <div class="oi-card">
 +            <h3>Strike ladder</h3>
@@ -1948,12 +2080,39 @@ index 0000000..cdf7ae0
 +                            <th>Net OI</th>
 +                            <th class="call">Call vol</th>
 +                            <th class="put">Put vol</th>
++                            <th>REV</th>
++                            <th>GEX</th>
++                            <th>Fresh</th>
 +                            <th>Verdict</th>
 +                        </tr>
 +                    </thead>
 +                    <tbody></tbody>
 +                </table>
 +            </div>
++        </div>
++
++        <div class="oi-card">
++            <h3>Gamma profile (GEX — IV + OI se)</h3>
++            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
++                <div id="oi-gex-regime" class="oi-badge oi-neutral">—</div>
++                <div id="oi-gex-total" class="oi-sub" style="margin:0;"></div>
++            </div>
++            <div class="oi-kv" id="oi-gex-kv" style="margin-top:6px;"></div>
++            <div class="oi-wrap" style="margin-top:8px; max-height:220px; overflow:auto;">
++                <table class="oi-table" id="oi-gex">
++                    <thead>
++                        <tr>
++                            <th>Strike</th>
++                            <th class="call">CE GEX</th>
++                            <th class="put">PE GEX</th>
++                            <th>Net</th>
++                            <th style="width:90px;">Bar</th>
++                        </tr>
++                    </thead>
++                    <tbody></tbody>
++                </table>
++            </div>
++            <div class="oi-note" id="oi-gex-note"></div>
 +        </div>
 +
 +        <div class="oi-card">
@@ -2132,6 +2291,17 @@ index 0000000..cdf7ae0
 +                ["Support 2", fmt(levels.support_2)],
 +                ["Major support (farsh)", fmt(levels.major_support)]
 +            ];
++            var straddle = payload.straddle || {};
++            var straddleBox = document.getElementById("oi-straddle");
++            if (straddle.available) {
++                straddleBox.innerHTML = "Straddle " + fmt(straddle.atm) + ": <b>" +
++                    straddle.premium + "</b> pts (" + straddle.pct_of_spot + "% of spot) · " +
++                    "breakeven " + fmt(straddle.lower_breakeven) + " / " +
++                    fmt(straddle.upper_breakeven);
++            } else {
++                straddleBox.textContent = straddle.reason || "";
++            }
++
 +            document.getElementById("oi-keylevels").innerHTML = rows.map(function (row) {
 +                var highlight = row[0] === "Spot" ? ' style="color:#f5a623;"' : "";
 +                return '<span style="color:var(--oi-muted);">' + row[0] + "</span><span" + highlight +
@@ -2139,10 +2309,19 @@ index 0000000..cdf7ae0
 +            }).join("");
 +
 +            var bands = payload.bands || {};
++            var reversal = payload.reversal || {};
 +            document.getElementById("oi-ceiling-floor").innerHTML =
 +                (bands.note || "") + " · " +
 +                '<span class="oi-neg">chhat (call writer)</span> / ' +
-+                '<span class="oi-pos">farsh (put writer)</span>';
++                '<span class="oi-pos">farsh (put writer)</span>' +
++                (reversal.upper || reversal.lower
++                    ? '<br>REVERSAL band: ' +
++                      (reversal.upper ? '<span class="oi-neg">upar ' +
++                          fmt(reversal.upper) + "</span>" : "") +
++                      (reversal.lower ? ' · <span class="oi-pos">neeche ' +
++                          fmt(reversal.lower) + "</span>" : "") +
++                      " (yahan writer dominance palat jaati hai)"
++                    : "");
 +        }
 +
 +        function renderBreadth(payload) {
@@ -2198,7 +2377,8 @@ index 0000000..cdf7ae0
 +                held.textContent = "";
 +            }
 +            note.textContent = breadth.index + " stocks, ±" + breadth.band +
-+                "% flat band · as of " + (breadth.as_of || "") + " · " + breadth.source;
++                "% flat band · as of " + (breadth.as_of || "") + " · " + breadth.source +
++                (breadth.note ? " · " + breadth.note : "");
 +        }
 +
 +        function renderBands(payload) {
@@ -2298,13 +2478,16 @@ index 0000000..cdf7ae0
 +                    '<td class="put">' + signedMoney(row.put_chg) + "</td>" +
 +                    '<td class="put">' + (row.put_iv ? row.put_iv.toFixed(1) : "—") + "</td>" +
 +                    "<td>" + row.pcr + "</td>" +
++                    "<td>" + (row.rev_level ? fmt(row.rev_level) : "—") + "</td>" +
++                    "<td>" + freshTag(row.fresh) + "</td>" +
 +                    '<td class="' + heatClass(row.delta) + '">' + signedMoney(row.delta) + "</td>" +
 +                    "<td>" + badge(row.side, row.verdict) + "</td></tr>";
 +            });
 +            var totals = payload.three_strike.totals;
 +            rows.push('<tr class="oi-total"><td class="call">—</td><td class="call">' +
 +                signedMoney(totals.call_chg) + '</td><td>Total</td><td class="put">' +
-+                signedMoney(totals.put_chg) + '</td><td class="put">—</td><td>—</td><td>' +
++                signedMoney(totals.put_chg) + '</td><td class="put">—</td><td>—</td><td>—</td>' +
++                '<td>—</td><td>' +
 +                signedMoney(totals.delta) + "</td><td>" +
 +                badge(totals.verdict_side, totals.delta > 0 ? "Farsh aage" : "Chhat aage") +
 +                "</td></tr>");
@@ -2359,6 +2542,119 @@ index 0000000..cdf7ae0
 +            }).join("");
 +        }
 +
++        function gexValue(crore) {
++            if (crore === null || crore === undefined) { return "—"; }
++            var value = Number(crore) || 0;
++            return (value > 0 ? "+" : "") + value.toFixed(1) + " Cr";
++        }
++
++        function freshTag(label) {
++            if (!label || label === "flat") { return '<span class="oi-tag dim">—</span>'; }
++            var cls = label.indexOf("CE") === 0 ? "ce" : label.indexOf("PE") === 0 ? "pe" : "mix";
++            return '<span class="oi-tag ' + cls + '">' + label + "</span>";
++        }
++
++        function renderGex(payload) {
++            var gex = payload.gex || {};
++            var regime = document.getElementById("oi-gex-regime");
++            var kv = document.getElementById("oi-gex-kv");
++            var body = document.querySelector("#oi-gex tbody");
++            var note = document.getElementById("oi-gex-note");
++
++            if (!gex.available) {
++                regime.textContent = "GEX nahi";
++                regime.className = "oi-badge oi-neutral";
++                document.getElementById("oi-gex-total").textContent = "";
++                kv.innerHTML = "";
++                body.innerHTML = "";
++                note.textContent = gex.reason || "Gamma ke liye IV nahi mili.";
++                return;
++            }
++
++            regime.textContent = gex.regime;
++            regime.className = "oi-badge " + (gex.regime === "LONG GAMMA" ? "oi-support" : "oi-resistance");
++            document.getElementById("oi-gex-total").textContent =
++                "Total " + (gex.total_cr >= 0 ? "+" : "") + gex.total_cr + " Cr · " +
++                gex.days_to_expiry + " din expiry";
++
++            kv.innerHTML = [
++                ["Gamma flip", gex.flip ? fmt(gex.flip) : "—"],
++                ["Flip se doori", gex.flip_distance === null || gex.flip_distance === undefined ?
++                    "—" : (gex.flip_distance > 0 ? "+" : "") + gex.flip_distance + " pts"],
++                ["Total GEX", (gex.total_cr >= 0 ? "+" : "") + gex.total_cr + " Cr"],
++                ["Expiry tak din", gex.days_to_expiry + " din"]
++            ].map(function (row) {
++                return "<span>" + row[0] + "</span><span>" + row[1] + "</span>";
++            }).join("");
++
++            var maxAbs = Math.max.apply(null, gex.rows.map(function (row) {
++                return Math.abs(row.net_gex);
++            }).concat([1]));
++            body.innerHTML = gex.rows.slice().sort(function (a, b) {
++                return b.strike - a.strike;
++            }).map(function (row) {
++                var width = Math.max(2, Math.round(100 * Math.abs(row.net_gex) / maxAbs));
++                var bar = row.net_gex >= 0
++                    ? '<span style="left:50%; width:' + (width / 2) + '%; background:var(--oi-pos);"></span>'
++                    : '<span style="right:50%; width:' + (width / 2) + '%; background:var(--oi-neg);"></span>';
++                return "<tr class='" + (row.strike === payload.atm ? "oi-atm" : "") + "'><td>" +
++                    fmt(row.strike) + '</td><td class="call">' + gexValue(row.ce_gex) +
++                    '</td><td class="put">' + gexValue(row.pe_gex) + "</td><td>" +
++                    gexValue(row.net_gex) + '</td><td><div class="oi-gex-bar">' + bar +
++                    "</div></td></tr>";
++            }).join("");
++
++            note.textContent = gex.note || "";
++        }
++
++        function renderPulse(payload) {
++            var pulse = payload.oi_pulse || {};
++            var verdict = document.getElementById("oi-pulse-verdict");
++            var window_ = document.getElementById("oi-pulse-window");
++            var note = document.getElementById("oi-pulse-note");
++            var callBody = document.getElementById("oi-pulse-call");
++            var putBody = document.getElementById("oi-pulse-put");
++            var unwindBody = document.getElementById("oi-pulse-unwind");
++
++            if (!pulse.available) {
++                verdict.textContent = "Pulse nahi";
++                verdict.className = "oi-badge oi-neutral";
++                window_.textContent = "";
++                callBody.innerHTML = putBody.innerHTML = unwindBody.innerHTML = "";
++                note.textContent = pulse.reason || "Sampler ke 2+ samples chahiye.";
++                return;
++            }
++
++            verdict.textContent = pulse.verdict;
++            verdict.className = "oi-badge " + (pulse.verdict.indexOf("PE") === 0 ? "oi-support" :
++                pulse.verdict.indexOf("CE") === 0 ? "oi-resistance" : "oi-neutral");
++            window_.textContent = "last " + pulse.window_minutes + " min · spot " +
++                fmt(pulse.spot);
++
++            function fill(body, rows, key) {
++                if (!rows.length) {
++                    body.innerHTML = '<tr><td colspan="3" style="color:var(--oi-muted);">' +
++                        "koi movement nahi</td></tr>";
++                    return;
++                }
++                body.innerHTML = rows.map(function (row) {
++                    var value = key === "call" ? row.call_delta :
++                        key === "put" ? row.put_delta : row.call_delta + row.put_delta;
++                    var oi = key === "put" ? row.put_oi : row.call_oi;
++                    return "<tr><td>" + fmt(row.strike) + '</td><td class="' +
++                        (value >= 0 ? "oi-pos" : "oi-neg") + '">' + signedMoney(value) +
++                        "</td><td>" + money(oi) + "</td></tr>";
++                }).join("");
++            }
++
++            fill(callBody, pulse.call_builds || [], "call");
++            fill(putBody, pulse.put_builds || [], "put");
++            fill(unwindBody, pulse.unwinds || [], "both");
++            note.textContent = "Total CE delta " + signedMoney(pulse.total_call_delta) +
++                " · PE delta " + signedMoney(pulse.total_put_delta) + " · " +
++                (pulse.from || "") + " → " + (pulse.as_of || "");
++        }
++
 +        function renderLadder(payload) {
 +            var body = document.querySelector("#oi-ladder tbody");
 +            body.innerHTML = payload.ladder.map(function (row) {
@@ -2371,6 +2667,10 @@ index 0000000..cdf7ae0
 +                    "<td>" + signedMoney(row.net_oi) + "</td>" +
 +                    '<td class="call">' + money(row.call_vol) + "</td>" +
 +                    '<td class="put">' + money(row.put_vol) + "</td>" +
++                    "<td>" + (row.rev_level ? fmt(row.rev_level) : "—") + "</td>" +
++                    '<td class="' + (row.net_gex >= 0 ? "oi-pos" : "oi-neg") + '">' +
++                    gexValue(row.net_gex) + "</td>" +
++                    "<td>" + freshTag(row.fresh) + "</td>" +
 +                    "<td>" + (row.verdict === "support" ? '<span class="oi-pos">Support</span>' :
 +                        row.verdict === "resistance" ? '<span class="oi-neg">Resistance</span>' :
 +                        '<span style="color:var(--oi-muted);">Neutral</span>') + "</td></tr>";
@@ -2432,6 +2732,8 @@ index 0000000..cdf7ae0
 +            renderHeatmap(payload);
 +            renderSetup(payload);
 +            renderBands(payload);
++            renderGex(payload);
++            renderPulse(payload);
 +            renderThreeStrike(payload);
 +            renderIntraday(payload);
 +            renderLadder(payload);
@@ -2594,10 +2896,10 @@ index 0000000..cdf7ae0
 +</script>
 diff --git a/oi_structure.py b/oi_structure.py
 new file mode 100644
-index 0000000..e5b5c29
+index 0000000..03b2e23
 --- /dev/null
 +++ b/oi_structure.py
-@@ -0,0 +1,1120 @@
+@@ -0,0 +1,1533 @@
 +"""OI Structure engine for LOCa.
 +
 +Yeh module wahi cheezein calculate karta hai jo video/IndexOI sheet me hain:
@@ -2630,6 +2932,11 @@ index 0000000..e5b5c29
 +import os
 +from threading import Event, Lock, Thread
 +
++try:
++    import requests
++except Exception:  # noqa: BLE001 - requests dataparser ke through bhi available hai
++    requests = None  # type: ignore
++
 +import dataparser as dp
 +
 +IST = timezone(timedelta(hours=5, minutes=30))
@@ -2639,7 +2946,7 @@ index 0000000..e5b5c29
 +HISTORY_DAYS = int(os.environ.get("OI_HISTORY_DAYS", "15") or 15)
 +TRACKED_INDEXES = [
 +    item.strip().upper()
-+    for item in (os.environ.get("OI_TRACK_INDEXES") or "NIFTY").split(",")
++    for item in (os.environ.get("OI_TRACK_INDEXES") or "NIFTY,BANKNIFTY").split(",")
 +    if item.strip().upper() in LOT_FREE
 +]
 +SAMPLER_ENABLED = os.environ.get("OI_SAMPLER", "1").lower() not in ("0", "false", "no")
@@ -2941,6 +3248,77 @@ index 0000000..e5b5c29
 +    "FINNIFTY": "NIFTY FIN SERVICE",
 +}
 +
++# NSE ka /api/equity-stockIndices kabhi-kabhi 404 deta hai (unhone hata diya).
++# Us case me Yahoo ke spark endpoint se wahi stocks ka % change le lete hain.
++_BREADTH_CONSTITUENTS = {
++    "NIFTY 50": ["RELIANCE", "HDFCBANK", "TCS", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL", "ITC",
++                 "LT", "KOTAKBANK", "AXISBANK", "HINDUNILVR", "BAJFINANCE", "MARUTI", "SUNPHARMA",
++                 "ASIANPAINT", "TITAN", "ULTRACEMCO", "WIPRO", "NESTLEIND", "ONGC", "NTPC",
++                 "POWERGRID", "TATAMOTORS", "TATASTEEL", "JSWSTEEL", "GRASIM", "CIPLA", "DRREDDY",
++                 "TECHM", "HCLTECH", "ADANIENT", "ADANIPORTS", "COALINDIA", "BPCL", "EICHERMOT",
++                 "HEROMOTOCO", "BAJAJ-AUTO", "BRITANNIA", "DIVISLAB", "APOLLOHOSP", "HINDALCO",
++                 "INDUSINDBK", "SHRIRAMFIN", "M&M", "TATACONSUM", "SBILIFE", "HDFCLIFE",
++                 "BAJAJFINSV", "LTIM"],
++    "NIFTY BANK": ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK",
++                   "BANKBARODA", "PNB", "AUBANK", "FEDERALBNK", "IDFCFIRSTB", "BANDHANBNK"],
++    "NIFTY FIN SERVICE": ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "BAJFINANCE",
++                          "BAJAJFINSV", "HDFCLIFE", "SBILIFE", "ICICIGI", "ICICIPRULI", "SBICARD",
++                          "HDFCAMC", "CHOLAFIN", "MUTHOOTFIN", "SHRIRAMFIN", "LICHSGFIN", "PFC",
++                          "RECLTD", "JIOFIN"],
++    "BSE SENSEX": ["RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "ITC", "LT", "SBIN",
++                   "BHARTIARTL", "AXISBANK", "KOTAKBANK", "HINDUNILVR", "BAJFINANCE", "MARUTI",
++                   "SUNPHARMA", "ASIANPAINT", "TITAN", "ULTRACEMCO", "WIPRO", "NESTLEIND", "NTPC",
++                   "POWERGRID", "TATAMOTORS", "TATASTEEL", "JSWSTEEL", "TECHM", "HCLTECH",
++                   "ADANIPORTS", "BAJAJFINSV", "INDUSINDBK", "M&M"],
++}
++
++# NSE ka breadth endpoint agar ek baar 404 de de to process ke baaki time
++# seedha Yahoo par jaao (warna har cold call ~5 s waste karti hai).
++_BREADTH_NSE_DEAD = False
++
++YAHOO_SPARK_URL = "https://query1.finance.yahoo.com/v8/finance/spark"
++YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; LOCa/1.0)"}
++YAHOO_CHUNK = 20
++
++
++def _yahoo_quote_changes(symbols: list[str]) -> dict:
++    """Yahoo spark se ek call me kai symbols ka % change (chunks of 20)."""
++    if requests is None:
++        return {}
++    changes = {}
++    for start in range(0, len(symbols), YAHOO_CHUNK):
++        batch = symbols[start:start + YAHOO_CHUNK]
++        # requests khud & ko %26 me encode karta hai; yahan manual encode karne se double ho jata hai
++        tickers = ",".join(s + ".NS" for s in batch)
++        try:
++            response = requests.get(
++                YAHOO_SPARK_URL,
++                params={"symbols": tickers, "range": "2d", "interval": "1d"},
++                headers=YAHOO_HEADERS,
++                timeout=12,
++            )
++            response.raise_for_status()
++            payload = response.json()
++        except Exception:  # noqa: BLE001 - ek chunk fail ho to baaki chalta rahe
++            continue
++        if not isinstance(payload, dict):
++            continue
++        for symbol in batch:
++            row = payload.get(symbol + ".NS") or {}
++            percent = row.get("fulldayChangePercent")
++            last = row.get("fulldayPrice")
++            if percent is None:
++                previous = row.get("previousClose")
++                closes = [c for c in (row.get("close") or []) if c]
++                if previous and closes:
++                    percent = (closes[-1] - previous) / previous * 100.0
++                    last = last or closes[-1]
++            try:
++                changes[symbol] = (float(percent), float(last or 0))
++            except (TypeError, ValueError):
++                continue
++    return changes
++
 +
 +def index_strip() -> list[dict]:
 +    """INDICES table: NIFTY 50 / NIFTY BANK — last, change, %."""
@@ -2973,40 +3351,74 @@ index 0000000..e5b5c29
 +
 +
 +def market_breadth(index: str) -> dict:
-+    """50 stocks ka breadth: rising / falling / flat (±0.25%) + score breakdown."""
-+    symbol = _BREADTH_SYMBOLS.get(index)
++    """Breadth: rising / falling / flat (±0.25 %) + score breakdown.
++
++    Pehle NSE ka 50-stock feed; wo 404/block ho jaye to Yahoo spark fallback
++    (SENSEX ka breadth bhi isi tarah milta hai).
++    """
++    symbol = _BREADTH_SYMBOLS.get(index, "BSE SENSEX" if index == "SENSEX" else None)
 +    if not symbol:
-+        return {"available": False,
-+                "reason": "SENSEX ke stocks ka breadth NSE feed me nahi hota."}
++        return {"available": False, "reason": "Is index ka breadth feed nahi hai."}
++
++    stocks: list[dict] = []
++    source = "NSE equity-stockIndices"
++
 +    def load():
 +        try:
 +            return dp._nse_json("/api/equity-stockIndices", {"index": symbol})
 +        except Exception as exc:  # noqa: BLE001
 +            return {"__error__": str(exc), "data": []}
 +
-+    try:
-+        payload = dp._cached_payload("breadth:" + symbol, load, ttl=60)
-+    except Exception as exc:  # noqa: BLE001
-+        return {"available": False, "reason": str(exc) or "NSE breadth feed fail hui."}
-+    if payload.get("__error__"):
-+        return {"available": False,
-+                "reason": "NSE breadth feed nahi mili (%s)." % str(payload["__error__"])[:80]}
-+
-+    stocks = []
-+    for item in payload.get("data", []) or []:
-+        if (item.get("priority") or 0) == 0 or item.get("symbol") == symbol:
-+            continue
++    failure = ""
++    used_fallback = False
++    global _BREADTH_NSE_DEAD
++    payload = {"__error__": "NSE breadth endpoint pehle hi fail ho chuka hai.", "data": []}
++    if not _BREADTH_NSE_DEAD:
 +        try:
-+            change = float(item.get("pChange") or 0)
-+        except (TypeError, ValueError):
-+            continue
-+        stocks.append({
-+            "symbol": item.get("symbol"),
-+            "change": round(change, 2),
-+            "last": round(float(item.get("lastPrice") or 0), 2),
-+        })
++            payload = dp._cached_payload("breadth:" + symbol, load, ttl=60)
++        except Exception as exc:  # noqa: BLE001
++            payload = {"__error__": str(exc) or "NSE breadth feed fail hui.", "data": []}
++        if payload.get("__error__"):
++            _BREADTH_NSE_DEAD = True
++
++    if payload.get("__error__"):
++        failure = "NSE breadth feed nahi mili (%s)." % str(payload["__error__"])[:80]
++    else:
++        for item in payload.get("data", []) or []:
++            if (item.get("priority") or 0) == 0 or item.get("symbol") == symbol:
++                continue
++            try:
++                change = float(item.get("pChange") or 0)
++            except (TypeError, ValueError):
++                continue
++            stocks.append({
++                "symbol": item.get("symbol"),
++                "change": round(change, 2),
++                "last": round(float(item.get("lastPrice") or 0), 2),
++            })
++
 +    if not stocks:
-+        return {"available": False, "reason": "NSE ne breadth ke liye stocks nahi bheje."}
++        constituents = _BREADTH_CONSTITUENTS.get(symbol) or []
++
++        def load_yahoo():
++            return _yahoo_quote_changes(constituents)
++
++        try:
++            changes = dp._cached_payload("yahoo-breadth:" + symbol, load_yahoo, ttl=60)
++        except Exception:  # noqa: BLE001
++            changes = {}
++        for name in constituents:
++            if name not in changes:
++                continue
++            percent, last = changes[name]
++            stocks.append({"symbol": name, "change": round(percent, 2), "last": round(last, 2)})
++        if stocks:
++            source = "Yahoo Finance (NSE prices)"
++            used_fallback = True
++
++    if not stocks:
++        return {"available": False,
++                "reason": failure or "Breadth ke liye stocks nahi mile."}
 +
 +    rising = [row for row in stocks if row["change"] > BREADTH_FLAT_BAND]
 +    falling = [row for row in stocks if row["change"] < -BREADTH_FLAT_BAND]
@@ -3021,13 +3433,281 @@ index 0000000..e5b5c29
 +        "rising": len(rising),
 +        "falling": len(falling),
 +        "flat": len(flat),
-+        "bullish_pct": round(100 * len(rising) / total),
++        "bullish_pct": round(100.0 * len(rising) / total, 1) if total else 0.0,
 +        "verdict": verdict,
 +        "band": BREADTH_FLAT_BAND,
 +        "stocks": sorted(stocks, key=lambda row: -row["change"]),
-+        "source": "NSE equity-stockIndices",
-+        "as_of": _now_ist().strftime("%d %b %H:%M"),
++        "source": source,
++        "as_of": datetime.now(IST).strftime("%d %b %H:%M"),
++        "note": ("NSE breadth feed down hai, isliye Yahoo se data liya." if used_fallback else None),
++        "debug": failure or None,
 +    }
++
++
++# --------------------------------------------------------------------------- #
++# Gamma / GEX (Black-Scholes gamma, IV NSE se) + reversal levels + fresh writing
++# --------------------------------------------------------------------------- #
++_EXPIRY_FORMATS = ("%d-%b-%Y", "%d-%b-%y", "%Y-%m-%d", "%d-%m-%Y", "%d %b %Y", "%b %d %Y")
++
++
++def _days_to_expiry(expiry, now: datetime | None = None) -> float:
++    """Expiry string se din (kam se kam 0.5 din, warna gamma blow up)."""
++    moment = now or _now_ist()
++    if not expiry:
++        return 7.0
++    text = str(expiry).strip()
++    for fmt in _EXPIRY_FORMATS:
++        try:
++            day = datetime.strptime(text, fmt)
++        except ValueError:
++            continue
++        expiry_dt = day.replace(hour=15, minute=30, tzinfo=IST)
++        days = (expiry_dt - moment).total_seconds() / 86400.0
++        return max(days, 0.5)
++    return 7.0
++
++
++def _bs_gamma(spot: float, strike: float, iv_pct: float, years: float) -> float:
++    """Black-Scholes gamma (per 1 point move). IV percent me aati hai (12.4 = 12.4%)."""
++    if spot <= 0 or strike <= 0 or iv_pct <= 0 or years <= 0:
++        return 0.0
++    sigma = iv_pct / 100.0
++    vol_time = sigma * math.sqrt(years)
++    if vol_time <= 0:
++        return 0.0
++    d1 = (math.log(spot / strike) + 0.5 * sigma * sigma * years) / vol_time
++    return math.exp(-0.5 * d1 * d1) / (math.sqrt(2 * math.pi) * spot * vol_time)
++
++
++def gex_profile(snapshot: dict, strikes: list[float], spot: float) -> dict:
++    """Dealer gamma exposure — IV + OI se approximate (free feed me yahi possible hai).
++
++    Sign convention: call OI ko dealer-long gamma, put OI ko dealer-short gamma maana
++    gaya hai (standard retail-OI assumption). Positive total = gamma dabata hai
++    (market chhota range), negative = gamma badhata hai (bade moves).
++    """
++    rows = []
++    if spot <= 0 or not strikes:
++        return {"available": False, "reason": "Spot/strikes nahi mile.",
++                "rows": [], "total": 0.0, "regime": None, "flip": None}
++    days = _days_to_expiry(snapshot.get("expiry"))
++    years = max(days, 0.4) / 365.0
++    usable_iv = [row.get("call_iv") or 0 for row in snapshot["strikes"].values() if row.get("call_iv")]
++    usable_iv += [row.get("put_iv") or 0 for row in snapshot["strikes"].values() if row.get("put_iv")]
++    fallback_iv = sum(usable_iv) / len(usable_iv) if usable_iv else 0.0
++
++    for strike in strikes:
++        row = snapshot["strikes"].get(strike) or {}
++        call_iv = row.get("call_iv") or fallback_iv
++        put_iv = row.get("put_iv") or fallback_iv
++        call_gamma = _bs_gamma(spot, strike, call_iv, years)
++        put_gamma = _bs_gamma(spot, strike, put_iv, years)
++        call_oi = row.get("call_oi", 0.0)
++        put_oi = row.get("put_oi", 0.0)
++        scale = spot * spot * 0.01 / 1e7            # crore me
++        ce_gex = call_gamma * call_oi * scale
++        pe_gex = -put_gamma * put_oi * scale
++        rows.append({
++            "strike": int(strike),
++            "ce_gex": round(ce_gex, 2),
++            "pe_gex": round(pe_gex, 2),
++            "net_gex": round(ce_gex + pe_gex, 2),
++        })
++
++    total = sum(row["net_gex"] for row in rows)
++    flip = None
++    running = 0.0
++    for row in sorted(rows, key=lambda item: -item["strike"]):
++        previous = running
++        running += row["net_gex"]
++        if previous <= 0 < running:
++            flip = row["strike"]
++            break
++
++    if not any(row["ce_gex"] or row["pe_gex"] for row in rows):
++        return {"available": False,
++                "reason": "IV nahi mili, isliye gamma calculate nahi ho paya.",
++                "rows": [], "total": 0.0, "regime": None, "flip": None,
++                "days_to_expiry": round(days, 2)}
++
++    return {
++        "available": True,
++        "days_to_expiry": round(days, 2),
++        "total": total,
++        "total_cr": round(total, 2),
++        "regime": "LONG GAMMA" if total > 0 else "SHORT GAMMA",
++        "flip": flip,
++        "flip_distance": round(flip - spot, 1) if flip else None,
++        "rows": rows,
++        "note": "IV + OI se approximate gamma; dealer positioning ka asli data free feed me nahi.",
++    }
++
++
++def _reversal_levels(snapshot: dict, strikes: list[float], spot: float) -> dict:
++    """REVERSAL column: jis strike par writer dominance (call vs put OI) palat jaati hai."""
++    if not strikes:
++        return {"upper": None, "lower": None, "rows": {}}
++    heavy = {}
++    for strike in strikes:
++        row = snapshot["strikes"].get(strike) or {}
++        heavy[strike] = row.get("put_oi", 0.0) - row.get("call_oi", 0.0)  # + = PE heavy
++    above = [s for s in strikes if s >= spot]
++    below = [s for s in strikes if s <= spot]
++
++    upper = None
++    for strike in sorted(above):                    # spot ke upar PE-heavy = reversal
++        if heavy[strike] > 0:
++            upper = strike
++            break
++    lower = None
++    for strike in sorted(below, reverse=True):      # spot ke neeche CE-heavy = reversal
++        if heavy[strike] < 0:
++            lower = strike
++            break
++
++    rows = {}
++    for strike in strikes:
++        if strike >= spot:
++            level = upper
++        else:
++            level = lower
++        rows[int(strike)] = {
++            "rev_level": None if level is None else int(level),
++            "rev_points": None if level is None else round(level - spot, 1),
++        }
++    return {"upper": None if upper is None else int(upper),
++            "lower": None if lower is None else int(lower),
++            "rows": rows}
++
++
++def fresh_writing(call_chg: float, put_chg: float) -> str:
++    """Screenshot ka 'fresh writing' — OI badh raha hai (naya likha ja raha hai) ya ghat raha."""
++    if call_chg > 0 and put_chg > 0:
++        return "both building"
++    if call_chg < 0 and put_chg < 0:
++        return "unwind"
++    if call_chg > 0:
++        return "CE fresh writing"
++    if put_chg > 0:
++        return "PE fresh writing"
++    if call_chg < 0:
++        return "CE unwind"
++    if put_chg < 0:
++        return "PE unwind"
++    return "flat"
++
++
++def oi_pulse(index: str, bucket_minutes: int = 3, lookback: int = 2,
++             top: int = 5) -> dict:
++    """OI Pulse — pichhle kuch buckets me sabse bada OI build / unwind per strike."""
++    index = _validate_index(index)
++    lookback = max(1, int(lookback))
++    samples = _load_day(index, _now_ist().date())
++    if len(samples) < 2:
++        return {"available": False, "lookback": lookback,
++                "reason": "Is index ke 2 se kam samples hain — ya to sampler chalne do, "
++                          "ya Render par OI_TRACK_INDEXES me ye index add karo "
++                          "(default: NIFTY,BANKNIFTY).",
++                "call_builds": [], "put_builds": [], "unwinds": [], "verdict": None}
++
++    latest = _expand_sample(samples[-1])
++    span_minutes = lookback * max(1, int(bucket_minutes))
++    earlier = samples[0]
++    for candidate in reversed(samples[:-1]):
++        try:
++            stamp = datetime.fromisoformat(candidate["t"])
++        except (KeyError, ValueError):
++            continue
++        if (datetime.fromisoformat(latest["t"]) - stamp).total_seconds() >= span_minutes * 60:
++            earlier = candidate
++            break
++    base = _expand_sample(earlier)
++
++    rows = []
++    for strike, now_row in latest["strikes"].items():
++        before = base["strikes"].get(strike) or {}
++        call_delta = now_row["call_chg"] - before.get("call_chg", 0.0)
++        put_delta = now_row["put_chg"] - before.get("put_chg", 0.0)
++        if not call_delta and not put_delta:
++            continue
++        rows.append({
++            "strike": int(strike),
++            "call_delta": round(call_delta),
++            "put_delta": round(put_delta),
++            "call_oi": round(now_row["call_oi"]),
++            "put_oi": round(now_row["put_oi"]),
++        })
++
++    if not rows:
++        return {"available": False, "lookback": lookback,
++                "reason": "Is window me koi OI movement nahi mili.",
++                "call_builds": [], "put_builds": [], "unwinds": [], "verdict": None}
++
++    call_builds = sorted([r for r in rows if r["call_delta"] > 0],
++                         key=lambda r: -r["call_delta"])[:top]
++    put_builds = sorted([r for r in rows if r["put_delta"] > 0],
++                        key=lambda r: -r["put_delta"])[:top]
++    unwinds = sorted([r for r in rows if r["call_delta"] < 0 or r["put_delta"] < 0],
++                     key=lambda r: r["call_delta"] + r["put_delta"])[:top]
++
++    total_call = sum(r["call_delta"] for r in rows)
++    total_put = sum(r["put_delta"] for r in rows)
++    if total_put > total_call * 1.2:
++        verdict = "PE writers active (support build)"
++    elif total_call > total_put * 1.2:
++        verdict = "CE writers active (resistance build)"
++    else:
++        verdict = "Dono taraf barabar — mixed"
++
++    return {
++        "available": True,
++        "lookback": lookback,
++        "window_minutes": span_minutes,
++        "as_of": latest["t"],
++        "from": earlier["t"],
++        "spot": round(latest.get("spot") or 0, 2),
++        "call_builds": call_builds,
++        "put_builds": put_builds,
++        "unwinds": unwinds,
++        "total_call_delta": total_call,
++        "total_put_delta": total_put,
++        "verdict": verdict,
++    }
++
++
++def _straddle(snapshot: dict, spot: float) -> dict:
++    """Screenshot ka 'Straddle' tab: ATM CE + PE premium aur breakeven."""
++    strikes = sorted(snapshot["strikes"])
++    if not strikes or spot <= 0:
++        return {"available": False, "reason": "ATM strike nahi mila."}
++    atm = min(strikes, key=lambda value: abs(value - spot))
++    row = snapshot["strikes"].get(atm) or {}
++    call_ltp = row.get("call_ltp", 0.0)
++    put_ltp = row.get("put_ltp", 0.0)
++    premium = call_ltp + put_ltp
++    if premium <= 0:
++        return {"available": False, "reason": "LTP nahi mili (practice mode me LTP save nahi hota)."}
++    return {
++        "available": True,
++        "atm": int(atm),
++        "call_ltp": round(call_ltp, 2),
++        "put_ltp": round(put_ltp, 2),
++        "premium": round(premium, 2),
++        "upper_breakeven": round(atm + premium, 2),
++        "lower_breakeven": round(atm - premium, 2),
++        "pct_of_spot": round(100.0 * premium / spot, 2),
++    }
++
++
++def _gex_payload(gex: dict, spot: float, step: float, span: int = 10) -> dict:
++    """Payload me sirf spot ke aas-paas ke GEX rows bhejo (poora chain bhaari hota hai)."""
++    if not gex.get("rows"):
++        return gex
++    limit = max(step, 0.01) * span
++    trimmed = dict(gex)
++    trimmed["rows"] = [row for row in gex["rows"]
++                       if abs(row["strike"] - spot) <= limit]
++    return trimmed
 +
 +
 +def _strike_bands(snapshot: dict, strikes: list[float], spot: float,
@@ -3205,6 +3885,9 @@ index 0000000..e5b5c29
 +    index = strikes.index(anchor)
 +    start = max(0, index - width)
 +    end = min(len(strikes), index + width + 1)
++    rev_rows = _reversal_levels(snapshot, strikes, spot)["rows"]
++    gex_rows = {row["strike"]: row["net_gex"] for row in
++                gex_profile(snapshot, strikes, spot).get("rows", [])}
 +    rows = []
 +    for strike in reversed(strikes[start:end]):
 +        row = snapshot["strikes"].get(strike) or {}
@@ -3223,6 +3906,10 @@ index 0000000..e5b5c29
 +            "pcr": round(row.get("put_oi", 0) / row.get("call_oi", 1), 2)
 +                   if row.get("call_oi") else 0.0,
 +            "verdict": verdict(call_chg, put_chg)["side"],
++            "fresh": fresh_writing(call_chg, put_chg),
++            "rev_level": rev_rows.get(int(strike), {}).get("rev_level"),
++            "rev_points": rev_rows.get(int(strike), {}).get("rev_points"),
++            "net_gex": round(gex_rows.get(int(strike), 0.0)),
 +            "atm": strike == anchor,
 +        })
 +    return rows
@@ -3327,6 +4014,22 @@ index 0000000..e5b5c29
 +    held = ("%dh %02dm" % (minutes // 60, minutes % 60)) if minutes >= 60 else ("%dm" % minutes)
 +    return {"held_buckets": count, "held_for": held,
 +            "bias": "BULLISH" if latest > 0 else "BEARISH" if latest < 0 else "FLAT"}
++
++
++def _safe_breadth(index: str) -> dict:
++    """Breadth fail ho jaye to bhi baaki payload 500 na ho."""
++    try:
++        return market_breadth(index)
++    except Exception as exc:  # noqa: BLE001
++        return {"available": False, "reason": "Breadth feed error: %s" % str(exc)[:80]}
++
++
++def _safe_strip() -> list:
++    """INDICES strip fail ho to khaali list."""
++    try:
++        return index_strip()
++    except Exception:  # noqa: BLE001
++        return []
 +
 +
 +def _session_info(now: datetime | None = None) -> dict:
@@ -3583,6 +4286,10 @@ index 0000000..e5b5c29
 +        start = max(0, strikes.index(window[0]) - (3 - len(window)))
 +        window = strikes[start:start + 3]
 +
++    rev_meta = _reversal_levels(snapshot, strikes, spot)
++    rev_rows = rev_meta["rows"]
++    gex = gex_profile(snapshot, strikes, spot)
++    gex_rows = {row["strike"]: row["net_gex"] for row in gex.get("rows", [])}
 +    three_rows = []
 +    for strike in window:
 +        row = snapshot["strikes"][strike]
@@ -3600,6 +4307,10 @@ index 0000000..e5b5c29
 +            "put_oi": round(row.get("put_oi", 0)),
 +            "pcr": round(row.get("put_oi", 0) / row.get("call_oi", 1), 2)
 +                   if row.get("call_oi") else 0.0,
++            "fresh": fresh_writing(row["call_chg"], row["put_chg"]),
++            "rev_level": rev_rows.get(int(strike), {}).get("rev_level"),
++            "rev_points": rev_rows.get(int(strike), {}).get("rev_points"),
++            "net_gex": round(gex_rows.get(int(strike), 0.0)),
 +        })
 +    totals = {
 +        "call_chg": sum(row["call_chg"] for row in three_rows),
@@ -3653,6 +4364,10 @@ index 0000000..e5b5c29
 +        "bands": _strike_bands(snapshot, strikes, spot),
 +        "breadth": market_breadth(index),
 +        "index_strip": index_strip(),
++        "gex": _gex_payload(gex, spot, step),
++        "straddle": _straddle(snapshot, spot),
++        "reversal": {"upper": rev_meta["upper"], "lower": rev_meta["lower"]},
++        "oi_pulse": oi_pulse(index, bucket_minutes),
 +        "setup": {
 +            "headline": trade_plan["headline"],
 +            "passed": trade_plan["passed"],
@@ -3927,10 +4642,10 @@ index 0000000..49da422
 +         text_color = prevLowColor)
 diff --git a/test_oi_structure.py b/test_oi_structure.py
 new file mode 100644
-index 0000000..92c0ffd
+index 0000000..9ece3f2
 --- /dev/null
 +++ b/test_oi_structure.py
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,603 @@
 +"""OI Structure engine ke unit tests (koi network call nahi)."""
 +
 +import json
@@ -4243,6 +4958,14 @@ index 0000000..92c0ffd
 +
 +class BreadthTest(unittest.TestCase):
 +
++  def setUp(self):
++    oi._BREADTH_NSE_DEAD = False
++    oi.dp._payload_cache.clear()
++
++  def tearDown(self):
++    oi._BREADTH_NSE_DEAD = False
++    oi.dp._payload_cache.clear()
++
 +  def test_counts_and_verdict(self):
 +    with patch.object(dp, "_nse_json", lambda path, params=None: FAKE_BREADTH):
 +      oi.dp._payload_cache.clear()
@@ -4255,8 +4978,53 @@ index 0000000..92c0ffd
 +    self.assertEqual(breadth["verdict"], "BULLISH")
 +    self.assertEqual(breadth["stocks"][0]["symbol"], "AAA")
 +
-+  def test_sensex_unavailable(self):
-+    self.assertFalse(oi.market_breadth("SENSEX")["available"])
++  def test_nse_down_uses_yahoo_fallback(self):
++    """NSE ka equity-stockIndices 404 de raha hai -> Yahoo spark fallback chale."""
++    def boom(path, params=None):
++      raise AssertionError("NSE fail hona chahiye")
++    fake = {"RELIANCE": (1.4, 2_900.0), "TCS": (-0.9, 3_400.0), "INFY": (0.1, 1_500.0)}
++    with patch.object(dp, "_nse_json", boom), \
++         patch.object(oi, "_yahoo_quote_changes", lambda syms: {k: fake[k] for k in syms if k in fake}):
++      oi.dp._payload_cache.clear()
++      breadth = oi.market_breadth("NIFTY")
++    self.assertTrue(breadth["available"])
++    self.assertEqual(breadth["total"], 3)           # sirf jinke data mile
++    self.assertEqual(breadth["rising"], 1)
++    self.assertEqual(breadth["falling"], 1)
++    self.assertEqual(breadth["flat"], 1)
++    self.assertEqual(breadth["verdict"], "NEUTRAL")
++    self.assertIn("Yahoo", breadth["source"])
++
++  def test_sensex_breadth_via_yahoo(self):
++    def boom(path, params=None):
++      raise AssertionError("SENSEX NSE par nahi jaana chahiye")
++    with patch.object(dp, "_nse_json", boom), \
++         patch.object(oi, "_yahoo_quote_changes", lambda syms: {s: (0.5, 100.0) for s in syms[:10]}):
++      oi.dp._payload_cache.clear()
++      breadth = oi.market_breadth("SENSEX")
++    self.assertTrue(breadth["available"])
++    self.assertEqual(breadth["total"], 10)
++    self.assertEqual(breadth["verdict"], "BULLISH")
++
++  def test_safe_wrappers_never_raise(self):
++    def boom(index):
++      raise RuntimeError("feed phat gaya")
++    with patch.object(oi, "market_breadth", boom), patch.object(oi, "index_strip", boom):
++      breadth = oi._safe_breadth("NIFTY")
++      strip = oi._safe_strip()
++    self.assertFalse(breadth["available"])
++    self.assertIn("error", breadth["reason"].lower())
++    self.assertEqual(strip, [])
++
++  def test_nothing_available_returns_reason(self):
++    def boom(path, params=None):
++      raise AssertionError("NSE down")
++    with patch.object(dp, "_nse_json", boom), \
++         patch.object(oi, "_yahoo_quote_changes", lambda syms: {}):
++      oi.dp._payload_cache.clear()
++      breadth = oi.market_breadth("NIFTY")
++    self.assertFalse(breadth["available"])
++    self.assertIn("reason", breadth)
 +
 +  def test_index_strip(self):
 +    fake = {"data": [
@@ -4301,6 +5069,118 @@ index 0000000..92c0ffd
 +
 +  def test_empty(self):
 +    self.assertIsNone(oi._bias_hold([], 3)["held_for"])
++
++
++class GammaTest(unittest.TestCase):
++
++  def test_expiry_parsing(self):
++    now = datetime(2026, 12, 22, 10, 0, tzinfo=IST)
++    days = oi._days_to_expiry("24-Dec-2026", now)
++    self.assertAlmostEqual(days, 2.23, places=1)
++    self.assertEqual(oi._days_to_expiry("garbage", now), 7.0)
++    # expiry beet gayi -> minimum 0.5 din (gamma blow-up se bachne ke liye)
++    self.assertEqual(oi._days_to_expiry("20-Dec-2026", now), 0.5)
++
++  def test_gamma_peaks_at_atm(self):
++    atm = oi._bs_gamma(25_800, 25_800, 12.0, 7 / 365)
++    far = oi._bs_gamma(25_800, 27_000, 12.0, 7 / 365)
++    self.assertGreater(atm, far)
++    self.assertGreater(atm, 0)
++    self.assertEqual(oi._bs_gamma(25_800, 25_800, 0.0, 7 / 365), 0.0)
++
++  def test_gex_profile_shape(self):
++    snapshot = _snapshot(25_787.0, BASE_ROWS)
++    snapshot["expiry"] = "24-Dec-2026"
++    for index, row in enumerate(snapshot["strikes"].values()):
++      row["call_iv"] = 12.0 + (index % 3)
++      row["put_iv"] = 13.0 + (index % 3)
++    profile = oi.gex_profile(snapshot, sorted(snapshot["strikes"]), 25_787.0)
++    self.assertTrue(profile["available"])
++    self.assertIn(profile["regime"], ("LONG GAMMA", "SHORT GAMMA"))
++    self.assertEqual(len(profile["rows"]), len(snapshot["strikes"]))
++    for row in profile["rows"]:
++      self.assertIn("net_gex", row)
++
++  def test_gex_without_iv_says_why(self):
++    snapshot = _snapshot(25_787.0, BASE_ROWS)
++    for row in snapshot["strikes"].values():
++      row["call_iv"] = 0.0
++      row["put_iv"] = 0.0
++    profile = oi.gex_profile(snapshot, sorted(snapshot["strikes"]), 25_787.0)
++    self.assertFalse(profile["available"])
++    self.assertIn("IV", profile["reason"])
++
++
++class ReversalTest(unittest.TestCase):
++
++  def test_fresh_writing_labels(self):
++    self.assertEqual(oi.fresh_writing(100, 50), "both building")
++    self.assertEqual(oi.fresh_writing(-100, -50), "unwind")
++    self.assertEqual(oi.fresh_writing(100, -50), "CE fresh writing")
++    self.assertEqual(oi.fresh_writing(-100, 50), "PE fresh writing")
++    self.assertEqual(oi.fresh_writing(0, 0), "flat")
++
++  def test_reversal_levels(self):
++    snapshot = _snapshot(25_787.0, BASE_ROWS)
++    strikes = sorted(snapshot["strikes"])
++    meta = oi._reversal_levels(snapshot, strikes, 25_787.0)
++    if meta["upper"] is not None:
++      self.assertGreaterEqual(meta["upper"], 25_787.0)
++    if meta["lower"] is not None:
++      self.assertLessEqual(meta["lower"], 25_787.0)
++    self.assertEqual(len(meta["rows"]), len(strikes))
++
++
++class PulseTest(unittest.TestCase):
++
++  def test_no_samples_returns_reason(self):
++    with patch.object(oi, "_load_day", lambda index, day, limit=None: []):
++      pulse = oi.oi_pulse("NIFTY")
++    self.assertFalse(pulse["available"])
++    self.assertIn("reason", pulse)
++
++  def test_spikes_and_unwinds(self):
++    stamps = ["2026-12-22T10:00:00", "2026-12-22T10:03:00"]
++    samples = [
++        {"t": stamps[0], "spot": 25_780.0, "src": "test", "strikes": {
++            "25800": [1000, 2000, 100, 200, 50, 60],
++            "25900": [1500, 900, 300, 10, 40, 20]}},
++        {"t": stamps[1], "spot": 25_790.0, "src": "test", "strikes": {
++            "25800": [1400, 2400, 500, 600, 80, 90],
++            "25900": [1600, 800, 400, -60, 45, 15]}},
++    ]
++    with patch.object(oi, "_load_day", lambda index, day, limit=None: samples):
++      pulse = oi.oi_pulse("NIFTY", 3, lookback=1)
++    self.assertTrue(pulse["available"])
++    self.assertEqual(pulse["call_builds"][0]["strike"], 25800)   # call +400
++    self.assertEqual(pulse["call_builds"][0]["call_delta"], 400)
++    self.assertEqual(pulse["put_builds"][0]["strike"], 25800)    # put +400
++    self.assertEqual(pulse["unwinds"][0]["strike"], 25900)       # put -70
++    self.assertEqual(pulse["unwinds"][0]["put_delta"], -70)
++    self.assertIn("CE writers", pulse["verdict"])   # 500 vs 330 -> CE heavy
++
++
++class StraddleTest(unittest.TestCase):
++
++  def test_premium_and_breakeven(self):
++    snapshot = _snapshot(25_787.0, BASE_ROWS)
++    atm = min(snapshot["strikes"], key=lambda value: abs(value - 25_787.0))
++    snapshot["strikes"][atm]["call_ltp"] = 120.0
++    snapshot["strikes"][atm]["put_ltp"] = 80.0
++    straddle = oi._straddle(snapshot, 25_787.0)
++    self.assertTrue(straddle["available"])
++    self.assertEqual(straddle["premium"], 200.0)
++    self.assertEqual(straddle["upper_breakeven"], atm + 200.0)
++    self.assertEqual(straddle["lower_breakeven"], atm - 200.0)
++
++  def test_missing_ltp_says_why(self):
++    snapshot = _snapshot(25_787.0, BASE_ROWS)
++    for row in snapshot["strikes"].values():
++      row["call_ltp"] = 0.0
++      row["put_ltp"] = 0.0
++    straddle = oi._straddle(snapshot, 25_787.0)
++    self.assertFalse(straddle["available"])
++    self.assertIn("LTP", straddle["reason"])
 +
 +
 +class LevelsTest(unittest.TestCase):
