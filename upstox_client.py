@@ -13,7 +13,7 @@ import requests
 
 
 UPSTOX_BASE_URL = "https://api.upstox.com"
-UPSTOX_TIMEOUT = 20
+UPSTOX_TIMEOUT = int(os.environ.get("LOCA_UPSTOX_TIMEOUT") or 8)
 
 
 class UpstoxError(RuntimeError):

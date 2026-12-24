@@ -13,7 +13,12 @@ from upstox_client import UpstoxClient, UpstoxError, upstox
 
 
 NSE_BASE_URL = "https://www.nseindia.com"
-NSE_TIMEOUT = 20
+# Render ke proxy ka timeout ~60-100 s hai. Isliye ek feed ke peeche 60 s mat lagao —
+# warna browser ko 502 HTML milta hai (JS me "Unexpected token '<'" error).
+NSE_TIMEOUT = int(os.environ.get("LOCA_NSE_TIMEOUT") or 8)
+PROVIDER_COOLDOWN_SECONDS = int(os.environ.get("LOCA_PROVIDER_COOLDOWN") or 45)
+_provider_down_until = {"nse": 0.0, "upstox": 0.0}
+_last_provider_error = {"nse": "", "upstox": ""}
 CACHE_TTL_SECONDS = 5
 CONTRACT_CACHE_TTL_SECONDS = 60
 headers = {
@@ -105,12 +110,53 @@ def _prime_nse_session():
   _nse_session_primed = True
 
 
+def _provider_in_cooldown(kind):
+  """Feed fail ho chuki hai to seedha error do (network par mat jao)."""
+  return monotonic() < _provider_down_until.get(kind, 0.0)
+
+
+def _mark_provider_down(kind, message=""):
+  _provider_down_until[kind] = monotonic() + PROVIDER_COOLDOWN_SECONDS
+  if message:
+    _last_provider_error[kind] = message
+
+
+def _mark_provider_up(kind):
+  _provider_down_until[kind] = 0.0
+  _last_provider_error[kind] = ""
+
+
+def reset_provider_health():
+  """Tests/diagnostics: cooldown state saaf karo."""
+  for kind in _provider_down_until:
+    _mark_provider_up(kind)
+
+
+def provider_health():
+  """Diagnostics ke liye: kaun sa feed abhi cooldown me hai."""
+  now = monotonic()
+  return {
+      kind: {
+          "cooldown_seconds_left": round(max(0.0, until - now), 1),
+          "last_error": _last_provider_error.get(kind, ""),
+      }
+      for kind, until in _provider_down_until.items()
+  }
+
+
 def _nse_json(path, params=None):
   global _nse_session_primed
+  if _provider_in_cooldown("nse"):
+    raise NSEDataError(
+        "NSE abhi respond nahi kar raha (cooldown). Thodi der baad try karo.")
   last_error = None
 
   for attempt in range(2):
-    _prime_nse_session()
+    try:
+      _prime_nse_session()
+    except Exception as exc:  # noqa: BLE001 - priming fail ho to bhi ek try
+      last_error = exc
+      break
     try:
       response = _nse_session.get(
           f"{NSE_BASE_URL}{path}",
@@ -131,10 +177,13 @@ def _nse_json(path, params=None):
       raise
     except RequestException as exc:
       last_error = exc
+      break                      # timeout/connection: retry se sirf time waste
     except ValueError as exc:
       last_error = exc
+      break
 
   detail = str(last_error) if last_error else "unknown response error"
+  _mark_provider_down("nse", detail[:200])
   raise NSEDataError(
       f"NSE live data request failed for {path}: {detail}") from last_error
 
@@ -252,6 +301,17 @@ def _upstox_expiry(index, client):
 
 
 def _upstox_option_chain_json(index):
+  if _provider_in_cooldown("upstox"):
+    raise UpstoxDataError(
+        "Upstox abhi respond nahi kar raha (cooldown). Thodi der baad try karo.")
+  try:
+    return _upstox_option_chain_json_inner(index)
+  except (UpstoxError, UpstoxDataError) as exc:
+    _mark_provider_down("upstox", str(exc)[:200])
+    raise
+
+
+def _upstox_option_chain_json_inner(index):
   client = _current_upstox()
   expiry_date = _upstox_expiry(index, client)
   payload = _cached_payload(

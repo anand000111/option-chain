@@ -42,6 +42,7 @@ class UpstoxDashboardTests(unittest.TestCase):
   def setUp(self):
     self.client = app.test_client()
     dp._payload_cache.clear()
+    dp.reset_provider_health()      # cooldown state test se test me na le jaye
     self.nse_stub = patch.object(
         dp, "_nse_json", side_effect=dp.NSEDataError("NSE unavailable in this test"))
     self.nse_stub.start()
@@ -67,6 +68,7 @@ class UpstoxDashboardTests(unittest.TestCase):
   def tearDown(self):
     self.client.post("/upstox/disconnect")
     dp._payload_cache.clear()
+    dp.reset_provider_health()
     (upstox.client_id, upstox.client_secret, upstox.redirect_uri,
      upstox.access_token) = self.original_config
 
@@ -235,3 +237,37 @@ class UpstoxDashboardTests(unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+class ProviderBreakerTests(unittest.TestCase):
+  """Feed fail ho to app atke nahi — turant JSON error lauta (Render 502 se bachao)."""
+
+  def setUp(self):
+    dp.reset_provider_health()
+
+  def tearDown(self):
+    dp.reset_provider_health()
+
+  def test_timeout_marks_cooldown_and_fails_fast(self):
+    calls = []
+
+    def boom(*args, **kwargs):
+      calls.append(1)
+      raise dp.RequestException("timed out")
+
+    with patch.object(dp._nse_session, "get", boom):
+      with self.assertRaises(dp.NSEDataError):
+        dp._nse_json("/api/allIndices")
+      first_round = len(calls)
+      self.assertGreaterEqual(first_round, 1)
+      with self.assertRaises(dp.NSEDataError):
+        dp._nse_json("/api/allIndices")
+      self.assertEqual(len(calls), first_round)      # doosri baar network hi nahi
+    health = dp.provider_health()["nse"]
+    self.assertGreater(health["cooldown_seconds_left"], 0)
+    self.assertTrue(health["last_error"])        # koi na koi wajah record ho
+
+  def test_reset_clears_cooldown(self):
+    dp._mark_provider_down("nse", "x")
+    self.assertGreater(dp.provider_health()["nse"]["cooldown_seconds_left"], 0)
+    dp.reset_provider_health()
+    self.assertEqual(dp.provider_health()["nse"]["cooldown_seconds_left"], 0.0)

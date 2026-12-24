@@ -197,7 +197,7 @@ three_strike.rows[].call_iv / put_iv / pcr
 | `OI_TRACK_INDEXES` | `NIFTY,BANKNIFTY` | jin indices ka sampler chalega — inhi ka OI Pulse + backtest milega; jaise `NIFTY,BANKNIFTY,FINNIFTY,SENSEX` (har index = 1 extra fetch/min) |
 | `OI_HISTORY_DAYS` | `15` | history retention (jsonl) |
 | `OI_HISTORY_DIR` | `data/oi_history` | history path |
-| `OI_SAMPLER` | `1` | `0` = sampler band |
+| `OI_SAMPLER` | `0` (band) | `1` karne par har `OI_SAMPLE_SECONDS` par snapshot record hota hai (OI Pulse + history backtest ke liye). **Render free par band hi rakho** jab tak NSE/Upstox fast na ho — yehi thread pehle app ko atka raha tha |
 | `OI_DOT_MAX` / `OI_ONE_MAX` / `OI_FOUR_MAX` | `100000` / `500000` / `1500000` | run bands |
 | `OI_RUN_TOLERANCE` | `50000` | 6-run boundary par concession |
 | `OI_LEVEL_TOLERANCE` | `15` | 100-level se kitne points tak "level par" mana jaye |
@@ -276,3 +276,37 @@ negative hain — isliye real OI history ke bina profitability claim nahi ki ja 
 - **OI Pulse** ko sampler ke chahiye kam se kam 2 buckets; naya deploy karte hi 6 min tak
   "samples kam hain" likha aayega, phir apne aap bhar jayega.
 - Gann ka exact paid formula private hai — standard Square-of-9, `gannStep` se tunable.
+
+## 10. Troubleshooting — "Unexpected token '<', <!DOCTYPE ... is not valid JSON"
+
+Ye error page ka nahi, **server** ka hai: browser ne JSON maanga, par usko HTML mila.
+HTML ka matlab — Render proxy ne **502/504** bheja kyunki app 60 s me jawab nahi de paya.
+
+### Wajah
+`dataparser` ka NSE timeout 20 s tha + 2 attempts + session priming, aur Upstox ke bhi 3-4
+sequential call × 20 s. Feed block/slow hote hi ek request 60-100 s le leti thi → Render 502
+HTML → browser me JSON parse error. Background sampler (default ON tha) same network lock
+pakad ke rakhta tha, isliye baaki requests bhi atak jaati thin.
+
+### Fix (ab code me hai)
+1. `LOCA_NSE_TIMEOUT` / `LOCA_UPSTOX_TIMEOUT` — default **8 s** (pehle 20).
+2. **Circuit breaker** — feed ek baar fail hui to `LOCA_PROVIDER_COOLDOWN` (default 45 s) tak
+   network par hi nahi jaata, turant JSON `503 {"error": "..."}` milta hai. Isliye ab worst
+   case 4-8 s hai, 60-100 s nahi.
+3. Timeout par retry **band** (sirf cookie 401/403 par retry).
+4. **Sampler ab default OFF** (`OI_SAMPLER=1` karne par ON).
+5. Panel HTML mile to saaf message dikhata hai ("server ne HTML bheja, 30 s baad refresh").
+
+### Check karne ke steps (deploy ke baad)
+```
+/diag          -> kaun sa feed cooldown me hai, sampler band/chalu, timeouts
+/health        -> {"status":"ok"}
+/upstox/status -> token configured hai ya nahi
+```
+
+### Agar phir bhi NIFTY na aaye
+- `/diag` me `providers.nse.last_error` dekho — NSE Render ke IP ko block karta hai (common).
+- Us case me Upstox token chahiye: Render → Environment → `UPSTOX_ACCESS_TOKEN` (1 saal valid,
+  read-only). Token expire ho to `/diag` me `providers.upstox.last_error` me 401 dikhega.
+- NSE par bharosa mat karo: Upstox token laga do, NIFTY/BANKNIFTY/FINNIFTY/SENSEX sab wahi se aayenge.
+

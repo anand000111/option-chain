@@ -140,10 +140,10 @@ index 0000000..33dfea1
 +  Aage: sampler roz chalao (ya paid OI history lo), phir `--source history` se sach pata chalega.
 diff --git a/OI_STRUCTURE_GUIDE.md b/OI_STRUCTURE_GUIDE.md
 new file mode 100644
-index 0000000..9c610bb
+index 0000000..02e3b60
 --- /dev/null
 +++ b/OI_STRUCTURE_GUIDE.md
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,312 @@
 +# OI Structure tab + RSLEVEL Gann Levels indicator
 +
 +Do videos ke rules code me utar diye hain:
@@ -343,7 +343,7 @@ index 0000000..9c610bb
 +| `OI_TRACK_INDEXES` | `NIFTY,BANKNIFTY` | jin indices ka sampler chalega — inhi ka OI Pulse + backtest milega; jaise `NIFTY,BANKNIFTY,FINNIFTY,SENSEX` (har index = 1 extra fetch/min) |
 +| `OI_HISTORY_DAYS` | `15` | history retention (jsonl) |
 +| `OI_HISTORY_DIR` | `data/oi_history` | history path |
-+| `OI_SAMPLER` | `1` | `0` = sampler band |
++| `OI_SAMPLER` | `0` (band) | `1` karne par har `OI_SAMPLE_SECONDS` par snapshot record hota hai (OI Pulse + history backtest ke liye). **Render free par band hi rakho** jab tak NSE/Upstox fast na ho — yehi thread pehle app ko atka raha tha |
 +| `OI_DOT_MAX` / `OI_ONE_MAX` / `OI_FOUR_MAX` | `100000` / `500000` / `1500000` | run bands |
 +| `OI_RUN_TOLERANCE` | `50000` | 6-run boundary par concession |
 +| `OI_LEVEL_TOLERANCE` | `15` | 100-level se kitne points tak "level par" mana jaye |
@@ -422,6 +422,40 @@ index 0000000..9c610bb
 +- **OI Pulse** ko sampler ke chahiye kam se kam 2 buckets; naya deploy karte hi 6 min tak
 +  "samples kam hain" likha aayega, phir apne aap bhar jayega.
 +- Gann ka exact paid formula private hai — standard Square-of-9, `gannStep` se tunable.
++
++## 10. Troubleshooting — "Unexpected token '<', <!DOCTYPE ... is not valid JSON"
++
++Ye error page ka nahi, **server** ka hai: browser ne JSON maanga, par usko HTML mila.
++HTML ka matlab — Render proxy ne **502/504** bheja kyunki app 60 s me jawab nahi de paya.
++
++### Wajah
++`dataparser` ka NSE timeout 20 s tha + 2 attempts + session priming, aur Upstox ke bhi 3-4
++sequential call × 20 s. Feed block/slow hote hi ek request 60-100 s le leti thi → Render 502
++HTML → browser me JSON parse error. Background sampler (default ON tha) same network lock
++pakad ke rakhta tha, isliye baaki requests bhi atak jaati thin.
++
++### Fix (ab code me hai)
++1. `LOCA_NSE_TIMEOUT` / `LOCA_UPSTOX_TIMEOUT` — default **8 s** (pehle 20).
++2. **Circuit breaker** — feed ek baar fail hui to `LOCA_PROVIDER_COOLDOWN` (default 45 s) tak
++   network par hi nahi jaata, turant JSON `503 {"error": "..."}` milta hai. Isliye ab worst
++   case 4-8 s hai, 60-100 s nahi.
++3. Timeout par retry **band** (sirf cookie 401/403 par retry).
++4. **Sampler ab default OFF** (`OI_SAMPLER=1` karne par ON).
++5. Panel HTML mile to saaf message dikhata hai ("server ne HTML bheja, 30 s baad refresh").
++
++### Check karne ke steps (deploy ke baad)
++```
++/diag          -> kaun sa feed cooldown me hai, sampler band/chalu, timeouts
++/health        -> {"status":"ok"}
++/upstox/status -> token configured hai ya nahi
++```
++
++### Agar phir bhi NIFTY na aaye
++- `/diag` me `providers.nse.last_error` dekho — NSE Render ke IP ko block karta hai (common).
++- Us case me Upstox token chahiye: Render → Environment → `UPSTOX_ACCESS_TOKEN` (1 saal valid,
++  read-only). Token expire ho to `/diag` me `providers.upstox.last_error` me 401 dikhega.
++- NSE par bharosa mat karo: Upstox token laga do, NIFTY/BANKNIFTY/FINNIFTY/SENSEX sab wahi se aayenge.
++
 diff --git a/README.md b/README.md
 index a5ddcf5..9ef3c35 100644
 --- a/README.md
@@ -1272,8 +1306,113 @@ index 0000000..7be3ff0
 +2026-12-21,11:25,PUT,25600,25589.2,25.0,25587.7,sideways,1.5,0.06,price-only,cross-below
 +2026-12-22,11:15,PUT,25400,25394.65,29.3,25371.2,sideways,23.45,0.8,price-only,cross-below
 +2026-12-22,12:30,PUT,25300,25291.35,25.0,25316.35,stop-loss,-25.0,-1.0,price-only,cross-below
+diff --git a/dataparser.py b/dataparser.py
+index dde2df3..676c255 100644
+--- a/dataparser.py
++++ b/dataparser.py
+@@ -13,7 +13,12 @@ from upstox_client import UpstoxClient, UpstoxError, upstox
+ 
+ 
+ NSE_BASE_URL = "https://www.nseindia.com"
+-NSE_TIMEOUT = 20
++# Render ke proxy ka timeout ~60-100 s hai. Isliye ek feed ke peeche 60 s mat lagao —
++# warna browser ko 502 HTML milta hai (JS me "Unexpected token '<'" error).
++NSE_TIMEOUT = int(os.environ.get("LOCA_NSE_TIMEOUT") or 8)
++PROVIDER_COOLDOWN_SECONDS = int(os.environ.get("LOCA_PROVIDER_COOLDOWN") or 45)
++_provider_down_until = {"nse": 0.0, "upstox": 0.0}
++_last_provider_error = {"nse": "", "upstox": ""}
+ CACHE_TTL_SECONDS = 5
+ CONTRACT_CACHE_TTL_SECONDS = 60
+ headers = {
+@@ -105,12 +110,53 @@ def _prime_nse_session():
+   _nse_session_primed = True
+ 
+ 
++def _provider_in_cooldown(kind):
++  """Feed fail ho chuki hai to seedha error do (network par mat jao)."""
++  return monotonic() < _provider_down_until.get(kind, 0.0)
++
++
++def _mark_provider_down(kind, message=""):
++  _provider_down_until[kind] = monotonic() + PROVIDER_COOLDOWN_SECONDS
++  if message:
++    _last_provider_error[kind] = message
++
++
++def _mark_provider_up(kind):
++  _provider_down_until[kind] = 0.0
++  _last_provider_error[kind] = ""
++
++
++def reset_provider_health():
++  """Tests/diagnostics: cooldown state saaf karo."""
++  for kind in _provider_down_until:
++    _mark_provider_up(kind)
++
++
++def provider_health():
++  """Diagnostics ke liye: kaun sa feed abhi cooldown me hai."""
++  now = monotonic()
++  return {
++      kind: {
++          "cooldown_seconds_left": round(max(0.0, until - now), 1),
++          "last_error": _last_provider_error.get(kind, ""),
++      }
++      for kind, until in _provider_down_until.items()
++  }
++
++
+ def _nse_json(path, params=None):
+   global _nse_session_primed
++  if _provider_in_cooldown("nse"):
++    raise NSEDataError(
++        "NSE abhi respond nahi kar raha (cooldown). Thodi der baad try karo.")
+   last_error = None
+ 
+   for attempt in range(2):
+-    _prime_nse_session()
++    try:
++      _prime_nse_session()
++    except Exception as exc:  # noqa: BLE001 - priming fail ho to bhi ek try
++      last_error = exc
++      break
+     try:
+       response = _nse_session.get(
+           f"{NSE_BASE_URL}{path}",
+@@ -131,10 +177,13 @@ def _nse_json(path, params=None):
+       raise
+     except RequestException as exc:
+       last_error = exc
++      break                      # timeout/connection: retry se sirf time waste
+     except ValueError as exc:
+       last_error = exc
++      break
+ 
+   detail = str(last_error) if last_error else "unknown response error"
++  _mark_provider_down("nse", detail[:200])
+   raise NSEDataError(
+       f"NSE live data request failed for {path}: {detail}") from last_error
+ 
+@@ -252,6 +301,17 @@ def _upstox_expiry(index, client):
+ 
+ 
+ def _upstox_option_chain_json(index):
++  if _provider_in_cooldown("upstox"):
++    raise UpstoxDataError(
++        "Upstox abhi respond nahi kar raha (cooldown). Thodi der baad try karo.")
++  try:
++    return _upstox_option_chain_json_inner(index)
++  except (UpstoxError, UpstoxDataError) as exc:
++    _mark_provider_down("upstox", str(exc)[:200])
++    raise
++
++
++def _upstox_option_chain_json_inner(index):
+   client = _current_upstox()
+   expiry_date = _upstox_expiry(index, client)
+   payload = _cached_payload(
 diff --git a/main.py b/main.py
-index d4ae8f4..cdb7f98 100644
+index d4ae8f4..640ed90 100644
 --- a/main.py
 +++ b/main.py
 @@ -7,6 +7,7 @@ from flask import (Flask, g, jsonify, redirect, render_template, request,
@@ -1293,7 +1432,36 @@ index d4ae8f4..cdb7f98 100644
      return jsonify({"error": str(error)}), 503
    return (
        "<div style='padding:20px; color:#7a1f1f; background:#ffe8e8; "
-@@ -157,6 +158,50 @@ def upstox_disconnect():
+@@ -82,6 +83,28 @@ def health():
+   return jsonify({"status": "ok"})
+ 
+ 
++@app.route('/diag')
++def diag():
++  """Kya atka hai — bina koi secret dikhaye (token kabhi nahi)."""
++  import threading
++  threads = threading.enumerate()
++  sampler = getattr(oi, "_sampler", None)
++  return jsonify({
++      "status": "ok",
++      "providers": dp.provider_health(),
++      "sampler": {
++          "enabled": bool(getattr(oi, "SAMPLER_ENABLED", False)),
++          "alive": bool(sampler and sampler.is_alive()),
++          "indexes": list(getattr(oi, "TRACKED_INDEXES", [])),
++          "seconds": getattr(oi, "SAMPLE_SECONDS", None),
++      },
++      "nse_timeout": getattr(dp, "NSE_TIMEOUT", None),
++      "cooldown_seconds": getattr(dp, "PROVIDER_COOLDOWN_SECONDS", None),
++      "threads": [thread.name for thread in threads],
++      "thread_count": len(threads),
++  })
++
++
+ @app.route('/upstox/status')
+ def upstox_status():
+   status = dp.upstox_status()
+@@ -157,6 +180,50 @@ def upstox_disconnect():
      dp.reset_upstox_context(context_token)
  
  
@@ -1344,7 +1512,7 @@ index d4ae8f4..cdb7f98 100644
  # Route to fetch and display put-call ratio
  @app.route('/pcr/<index>')
  def get_pcr(index):
-@@ -186,6 +231,12 @@ def get_banknifty(index):
+@@ -186,6 +253,12 @@ def get_banknifty(index):
    return data
  
  
@@ -1359,10 +1527,10 @@ index d4ae8f4..cdb7f98 100644
    host = os.environ.get('LOCA_HOST', '0.0.0.0')
 diff --git a/oi_panel.html b/oi_panel.html
 new file mode 100644
-index 0000000..12decb3
+index 0000000..4b13935
 --- /dev/null
 +++ b/oi_panel.html
-@@ -0,0 +1,1531 @@
+@@ -0,0 +1,1540 @@
 +{# OI Structure tab — screenshots (IndexOI + video 1/2) ke saare panels:
 +   INDICES strip, PCR/Support/Resistance, R1-R3 & S1-S3 bands, spot card,
 +   market structure (breadth + donut + score breakdown), key levels + ceiling/floor,
@@ -2779,9 +2947,18 @@ index 0000000..12decb3
 +            state.request = controller;
 +            fetch("/oi/structure?" + params.toString(), {cache: "no-store", signal: controller.signal})
 +                .then(function (response) {
-+                    return response.json().then(function (payload) {
++                    return response.text().then(function (body) {
++                        var payload;
++                        try {
++                            payload = JSON.parse(body);
++                        } catch (error) {
++                            throw new Error("Server ne JSON ki jagah HTML bheja (HTTP " +
++                                response.status + "). Ye proxy timeout hota hai — " +
++                                "30 second baad Refresh dabao.");
++                        }
 +                        if (!response.ok) {
-+                            throw new Error(payload.error || "OI structure unavailable");
++                            throw new Error(payload.error || ("OI structure unavailable (HTTP " +
++                                response.status + ")"));
 +                        }
 +                        return payload;
 +                    });
@@ -2896,7 +3073,7 @@ index 0000000..12decb3
 +</script>
 diff --git a/oi_structure.py b/oi_structure.py
 new file mode 100644
-index 0000000..03b2e23
+index 0000000..d961400
 --- /dev/null
 +++ b/oi_structure.py
 @@ -0,0 +1,1533 @@
@@ -2949,7 +3126,7 @@ index 0000000..03b2e23
 +    for item in (os.environ.get("OI_TRACK_INDEXES") or "NIFTY,BANKNIFTY").split(",")
 +    if item.strip().upper() in LOT_FREE
 +]
-+SAMPLER_ENABLED = os.environ.get("OI_SAMPLER", "1").lower() not in ("0", "false", "no")
++SAMPLER_ENABLED = (os.environ.get("OI_SAMPLER") or "0").strip() in {"1", "true", "yes", "on"}
 +HISTORY_DIR = Path(os.environ.get("OI_HISTORY_DIR") or
 +                   Path(__file__).resolve().parent / "data" / "oi_history")
 +
@@ -4640,6 +4817,64 @@ index 0000000..49da422
 +    table.cell(info, 0, 6, "Prev day low", text_size = size.small)
 +    table.cell(info, 1, 6, str.tostring(pdLow, format.mintick), text_size = size.small,
 +         text_color = prevLowColor)
+diff --git a/test_loca.py b/test_loca.py
+index 7cf46c3..a2125f1 100644
+--- a/test_loca.py
++++ b/test_loca.py
+@@ -42,6 +42,7 @@ class UpstoxDashboardTests(unittest.TestCase):
+   def setUp(self):
+     self.client = app.test_client()
+     dp._payload_cache.clear()
++    dp.reset_provider_health()      # cooldown state test se test me na le jaye
+     self.nse_stub = patch.object(
+         dp, "_nse_json", side_effect=dp.NSEDataError("NSE unavailable in this test"))
+     self.nse_stub.start()
+@@ -67,6 +68,7 @@ class UpstoxDashboardTests(unittest.TestCase):
+   def tearDown(self):
+     self.client.post("/upstox/disconnect")
+     dp._payload_cache.clear()
++    dp.reset_provider_health()
+     (upstox.client_id, upstox.client_secret, upstox.redirect_uri,
+      upstox.access_token) = self.original_config
+ 
+@@ -235,3 +237,37 @@ class UpstoxDashboardTests(unittest.TestCase):
+ 
+ if __name__ == "__main__":
+   unittest.main()
++
++class ProviderBreakerTests(unittest.TestCase):
++  """Feed fail ho to app atke nahi — turant JSON error lauta (Render 502 se bachao)."""
++
++  def setUp(self):
++    dp.reset_provider_health()
++
++  def tearDown(self):
++    dp.reset_provider_health()
++
++  def test_timeout_marks_cooldown_and_fails_fast(self):
++    calls = []
++
++    def boom(*args, **kwargs):
++      calls.append(1)
++      raise dp.RequestException("timed out")
++
++    with patch.object(dp._nse_session, "get", boom):
++      with self.assertRaises(dp.NSEDataError):
++        dp._nse_json("/api/allIndices")
++      first_round = len(calls)
++      self.assertGreaterEqual(first_round, 1)
++      with self.assertRaises(dp.NSEDataError):
++        dp._nse_json("/api/allIndices")
++      self.assertEqual(len(calls), first_round)      # doosri baar network hi nahi
++    health = dp.provider_health()["nse"]
++    self.assertGreater(health["cooldown_seconds_left"], 0)
++    self.assertTrue(health["last_error"])        # koi na koi wajah record ho
++
++  def test_reset_clears_cooldown(self):
++    dp._mark_provider_down("nse", "x")
++    self.assertGreater(dp.provider_health()["nse"]["cooldown_seconds_left"], 0)
++    dp.reset_provider_health()
++    self.assertEqual(dp.provider_health()["nse"]["cooldown_seconds_left"], 0.0)
 diff --git a/test_oi_structure.py b/test_oi_structure.py
 new file mode 100644
 index 0000000..9ece3f2
@@ -5364,6 +5599,19 @@ index 0000000..6af8882
 +
 +if __name__ == "__main__":
 +  unittest.main()
+diff --git a/upstox_client.py b/upstox_client.py
+index 0da0f99..f1829f4 100644
+--- a/upstox_client.py
++++ b/upstox_client.py
+@@ -13,7 +13,7 @@ import requests
+ 
+ 
+ UPSTOX_BASE_URL = "https://api.upstox.com"
+-UPSTOX_TIMEOUT = 20
++UPSTOX_TIMEOUT = int(os.environ.get("LOCA_UPSTOX_TIMEOUT") or 8)
+ 
+ 
+ class UpstoxError(RuntimeError):
 diff --git a/webpage.html b/webpage.html
 index a4b1ea5..a79fdaf 100644
 --- a/webpage.html

@@ -47,7 +47,7 @@ TRACKED_INDEXES = [
     for item in (os.environ.get("OI_TRACK_INDEXES") or "NIFTY,BANKNIFTY").split(",")
     if item.strip().upper() in LOT_FREE
 ]
-SAMPLER_ENABLED = os.environ.get("OI_SAMPLER", "1").lower() not in ("0", "false", "no")
+SAMPLER_ENABLED = (os.environ.get("OI_SAMPLER") or "0").strip() in {"1", "true", "yes", "on"}
 HISTORY_DIR = Path(os.environ.get("OI_HISTORY_DIR") or
                    Path(__file__).resolve().parent / "data" / "oi_history")
 

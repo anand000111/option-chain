@@ -83,6 +83,28 @@ def health():
   return jsonify({"status": "ok"})
 
 
+@app.route('/diag')
+def diag():
+  """Kya atka hai — bina koi secret dikhaye (token kabhi nahi)."""
+  import threading
+  threads = threading.enumerate()
+  sampler = getattr(oi, "_sampler", None)
+  return jsonify({
+      "status": "ok",
+      "providers": dp.provider_health(),
+      "sampler": {
+          "enabled": bool(getattr(oi, "SAMPLER_ENABLED", False)),
+          "alive": bool(sampler and sampler.is_alive()),
+          "indexes": list(getattr(oi, "TRACKED_INDEXES", [])),
+          "seconds": getattr(oi, "SAMPLE_SECONDS", None),
+      },
+      "nse_timeout": getattr(dp, "NSE_TIMEOUT", None),
+      "cooldown_seconds": getattr(dp, "PROVIDER_COOLDOWN_SECONDS", None),
+      "threads": [thread.name for thread in threads],
+      "thread_count": len(threads),
+  })
+
+
 @app.route('/upstox/status')
 def upstox_status():
   status = dp.upstox_status()

@@ -1414,9 +1414,18 @@
             state.request = controller;
             fetch("/oi/structure?" + params.toString(), {cache: "no-store", signal: controller.signal})
                 .then(function (response) {
-                    return response.json().then(function (payload) {
+                    return response.text().then(function (body) {
+                        var payload;
+                        try {
+                            payload = JSON.parse(body);
+                        } catch (error) {
+                            throw new Error("Server ne JSON ki jagah HTML bheja (HTTP " +
+                                response.status + "). Ye proxy timeout hota hai — " +
+                                "30 second baad Refresh dabao.");
+                        }
                         if (!response.ok) {
-                            throw new Error(payload.error || "OI structure unavailable");
+                            throw new Error(payload.error || ("OI structure unavailable (HTTP " +
+                                response.status + ")"));
                         }
                         return payload;
                     });
